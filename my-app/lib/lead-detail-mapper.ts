@@ -1232,7 +1232,39 @@ function formatActivityTime(iso: string | undefined): string {
   return formatted === "—" ? iso : formatted;
 }
 
-export function mapActivitiesJson(rows: unknown): ActivityItem[] {
+function mapCompleteTaskAttachments(
+  row: Record<string, unknown>,
+  leadType?: import("@/lib/leads-filter").CrmLeadType,
+  leadId?: string,
+): import("@/lib/data").CompleteTaskActivityAttachment[] | undefined {
+  const raw = row.completeTaskAttachments;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const mapped = raw
+    .map((item) => {
+      const a = item as Record<string, unknown>;
+      const id = Number(a.id);
+      if (!Number.isFinite(id)) return null;
+      const contentHref =
+        leadType && leadId
+          ? `/api/crm/lead/${leadType}/${leadId}/complete-task-attachments/${id}/content`
+          : undefined;
+      return {
+        id,
+        originalFilename: String(a.originalFilename ?? "image"),
+        sizeBytes: typeof a.sizeBytes === "number" ? a.sizeBytes : undefined,
+        contentType: typeof a.contentType === "string" ? a.contentType : undefined,
+        contentHref,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+  return mapped.length ? mapped : undefined;
+}
+
+export function mapActivitiesJson(
+  rows: unknown,
+  leadType?: import("@/lib/leads-filter").CrmLeadType,
+  leadId?: string,
+): ActivityItem[] {
   const activityRows = Array.isArray(rows)
     ? rows
     : Array.isArray((rows as { content?: unknown[] } | null)?.content)
@@ -1263,6 +1295,12 @@ export function mapActivitiesJson(rows: unknown): ActivityItem[] {
         ? { old: oldV || "—", new: newV || "—" }
         : undefined;
 
+    const isNote = activityType.toUpperCase().includes("NOTE");
+    const noteText =
+      pickStr(r, "note", "comments") ||
+      (isNote ? pickStr(r, "newValue", "description") : "") ||
+      undefined;
+
     return {
       id,
       type: mapBackendActivityType(activityType),
@@ -1271,7 +1309,8 @@ export function mapActivitiesJson(rows: unknown): ActivityItem[] {
       createdAtIso: pickStr(r, "createdAt", "timestamp"),
       description,
       by: pickStr(r, "performedBy", "performedByName", "userName") || "—",
-      note: pickStr(r, "note", "comments") || undefined,
+      note: noteText,
+      completeTaskAttachments: mapCompleteTaskAttachments(r, leadType, leadId),
       change,
     };
   });
@@ -1285,8 +1324,8 @@ export function mapActivitiesJson(rows: unknown): ActivityItem[] {
 /** Hub activities for lead detail (B&T events use BOOKING_TOKEN_* / BOOKING_PAYMENT_*). */
 export function mapLeadActivitiesJson(
   rows: unknown,
-  _leadType?: import("@/lib/leads-filter").CrmLeadType,
-  _leadId?: string,
+  leadType?: import("@/lib/leads-filter").CrmLeadType,
+  leadId?: string,
 ): ActivityItem[] {
-  return mapActivitiesJson(rows);
+  return mapActivitiesJson(rows, leadType, leadId);
 }
