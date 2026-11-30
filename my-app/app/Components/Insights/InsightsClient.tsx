@@ -1693,6 +1693,7 @@ export default function InsightsClient1() {
               performanceCardsLoading ||
               (isSalesManager && !smScopeReady)
             }
+            performanceCards={performanceCards ?? dashboard.performanceCards ?? null}
             leadToMeeting={
               (performanceCards ?? dashboard.performanceCards)?.cards.leadToMeeting ??
               null
@@ -1701,6 +1702,11 @@ export default function InsightsClient1() {
               (performanceCards ?? dashboard.performanceCards)?.cards
                 .meetingToBooking ?? null
             }
+            conversion={
+              (performanceCards ?? dashboard.performanceCards)?.cards.conversion ??
+              null
+            }
+            datePreset={dateFilter.preset}
           />
       <InsightSect3
         salesFunnel={ensureFreshLeadInSalesFunnel(

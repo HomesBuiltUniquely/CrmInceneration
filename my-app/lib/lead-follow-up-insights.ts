@@ -1,4 +1,9 @@
-import { crmLeadAssigneeAliasNorms, readLeadUpdatedAtRaw, type ApiLead } from "@/lib/leads-filter";
+import {
+  crmLeadAssigneeAliasNorms,
+  crmLeadTopLevelStage,
+  readLeadUpdatedAtRaw,
+  type ApiLead,
+} from "@/lib/leads-filter";
 import { isCrmLeadReinquiry } from "@/lib/lead-source-utils";
 import {
   isFollowUpDueLocalToday,
@@ -23,9 +28,10 @@ export function readFollowUpDateRaw(lead: ApiLead): string {
   ).trim();
 }
 
-/** Explicit follow-up, or enquiry/created date when intake has none yet. */
+/** Explicit follow-up, or enquiry/created date when intake has none yet. Closed = stored only. */
 export function readEffectiveFollowUpDateRaw(lead: ApiLead): string {
   const r = lead as Record<string, unknown>;
+  const closed = crmLeadTopLevelStage(lead) === "Closed";
   return resolveEffectiveFollowUpDateRaw(readFollowUpDateRaw(lead), readLeadCreatedAtRaw(lead), {
     isReinquiry: isCrmLeadReinquiry({
       additionalLeadSources: lead.additionalLeadSources,
@@ -35,6 +41,7 @@ export function readEffectiveFollowUpDateRaw(lead: ApiLead): string {
       source: r.source,
     }),
     updatedRaw: readLeadUpdatedAtRaw(lead),
+    suppressSyntheticDefault: closed,
   });
 }
 

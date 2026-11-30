@@ -3474,7 +3474,10 @@ export default function LeadDetailsApiClient({
         lt,
       );
       const toast = resolveRenovationAssignToast({
-        renovationAssigned: Boolean(refreshed.stageBlock?.renovationAssigned),
+        renovationAssigned: Boolean(
+          refreshed.stageBlock?.hubRenovationAssigned ??
+            refreshed.stageBlock?.renovationAssigned,
+        ),
         assignee: refreshed.assignee,
         renovationSalesExecutive: refreshed.stageBlock?.renovationSalesExecutive,
         renovationSalesManager: refreshed.stageBlock?.renovationSalesManager,
@@ -3921,7 +3924,14 @@ export default function LeadDetailsApiClient({
             salesManagerName: leadForSave.salesManagerName || prev.salesManagerName,
             meetingType: leadForSave.meetingType || mapped.meetingType || prev.meetingType,
             designerName: leadForSave.designerName || mapped.designerName,
-            stageBlock: nextStage,
+            // Keep Hub renovation assign fields — don't wipe with local nextStage.
+            stageBlock: {
+              ...nextStage,
+              renovationAssigned: mapped.stageBlock?.renovationAssigned,
+              hubRenovationAssigned: mapped.stageBlock?.hubRenovationAssigned,
+              renovationSalesExecutive: mapped.stageBlock?.renovationSalesExecutive,
+              renovationSalesManager: mapped.stageBlock?.renovationSalesManager,
+            },
             quoteLink: stickyQuote || prev.quoteLink || "",
           });
           return mergedLead;
@@ -3944,7 +3954,10 @@ export default function LeadDetailsApiClient({
             /* ignore activity fetch */
           }
           const toast = resolveRenovationAssignToast({
-            renovationAssigned: Boolean(mapped.stageBlock?.renovationAssigned),
+            renovationAssigned: Boolean(
+              mapped.stageBlock?.hubRenovationAssigned ??
+                mapped.stageBlock?.renovationAssigned,
+            ),
             assignee: mapped.assignee,
             renovationSalesExecutive: mapped.stageBlock?.renovationSalesExecutive,
             renovationSalesManager: mapped.stageBlock?.renovationSalesManager,

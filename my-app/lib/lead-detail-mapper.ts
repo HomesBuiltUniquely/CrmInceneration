@@ -28,6 +28,10 @@ import {
 } from "@/lib/lead-field-persistence";
 import { extractQuoteSentFields } from "@/lib/quote-sent-info";
 import { isRenovationFeedbackLocked } from "@/lib/milestone-advance-gates";
+import {
+  isClosedWonCustomerSubstage,
+  isClosedWonPathCategory,
+} from "@/lib/milestone-substage-map";
 
 function pickStr(obj: Record<string, unknown>, ...keys: string[]): string {
   for (const k of keys) {
@@ -546,6 +550,8 @@ export function extractStage(detail: Record<string, unknown>) {
     (st?.renovationAssigned as boolean | undefined) ?? false;
   // After Discovery/Data Conversion → Fresh rollback, Hub may still send renovationAssigned.
   // Treat Fresh Lead / Fresh Data as unlocked so Renovation can be assigned again.
+  // Keep Hub exec/manager names whenever Hub says assigned — Fresh unlock must not
+  // wipe them or the post-handoff success toast falsely shows "no capacity".
   const renovationAssigned = isRenovationFeedbackLocked(
     rawRenovationAssigned,
     milestoneStage,
@@ -565,10 +571,12 @@ export function extractStage(detail: Record<string, unknown>) {
     legacyStage: (st?.stage as string | null | undefined) ?? null,
     legacySubstage: substage ?? null,
     renovationAssigned,
-    renovationSalesManager: renovationAssigned
+    /** Hub truth (ignores Fresh unlock) — use for assign toast / badges. */
+    hubRenovationAssigned: rawRenovationAssigned,
+    renovationSalesManager: rawRenovationAssigned
       ? ((st?.renovationSalesManager as string | undefined) ?? null)
       : null,
-    renovationSalesExecutive: renovationAssigned
+    renovationSalesExecutive: rawRenovationAssigned
       ? ((st?.renovationSalesExecutive as string | undefined) ?? null)
       : null,
   };
@@ -695,6 +703,11 @@ export function detailJsonToLead(detail: Record<string, unknown>, leadType: CrmL
             source: detail.source,
           }),
           updatedRaw: pickStr(detail, "updatedAt", "updated_at", "updatedOn", "modifiedAt"),
+          suppressSyntheticDefault:
+            String(st.milestoneStage ?? "").trim().toLowerCase() === "closed" ||
+            String(st.legacyStage ?? "").trim().toLowerCase() === "closed" ||
+            isClosedWonPathCategory(st.milestoneStageCategory) ||
+            isClosedWonCustomerSubstage(st.milestoneSubStage),
         },
       ) || "",
     agentName: pickStr(detail, "agentName", "agent") || "",
@@ -725,6 +738,7 @@ export function detailJsonToLead(detail: Record<string, unknown>, leadType: CrmL
       stage: st.legacyStage ?? "Initial Stage",
       substage: { substage: st.legacySubstage ?? null },
       renovationAssigned: st.renovationAssigned,
+      hubRenovationAssigned: st.hubRenovationAssigned,
       renovationSalesManager: st.renovationSalesManager,
       renovationSalesExecutive: st.renovationSalesExecutive,
     },

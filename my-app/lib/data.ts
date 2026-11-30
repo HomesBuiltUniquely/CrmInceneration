@@ -43,7 +43,10 @@ export type LeadStageBlock = {
   presalesMilestoneSubStage?: string | null;
   stage?: string | null;
   substage?: { substage?: string | null } | null;
+  /** UI lock: false on Fresh Lead/Data even if Hub still has assigned=true. */
   renovationAssigned?: boolean;
+  /** Hub `renovationAssigned` as returned (ignores Fresh unlock). */
+  hubRenovationAssigned?: boolean;
   renovationSalesManager?: string | null;
   renovationSalesExecutive?: string | null;
 };

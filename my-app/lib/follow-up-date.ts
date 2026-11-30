@@ -192,17 +192,29 @@ export function formatFollowUpDueDateLabel(
  * When Hub has no follow-up yet, default to enquiry/created + 2 hours
  * (e.g. lead at 7:08 PM → due 9:08 PM; 11:50 PM → tomorrow 1:50 AM).
  * Re-inquiry: prefer the latest enquiry touch + 2 hours.
+ *
+ * Closed / Token/Booking Done must never invent a due date from updatedAt —
+ * that made cleared Closed leads show "Today" after any Hub touch.
  */
 export function resolveEffectiveFollowUpDateRaw(
   followUpRaw: string | null | undefined,
   createdRaw?: string | null | undefined,
-  options?: { isReinquiry?: boolean; updatedRaw?: string | null | undefined },
+  options?: {
+    isReinquiry?: boolean;
+    updatedRaw?: string | null | undefined;
+    /** When true, return stored follow-up only (no enquiry/updatedAt synthetic). */
+    suppressSyntheticDefault?: boolean;
+  },
 ): string {
   const followUp = normalizeFollowUpDateString(String(followUpRaw ?? "").trim());
   const created = normalizeFollowUpDateString(String(createdRaw ?? "").trim());
   const updated = normalizeFollowUpDateString(String(options?.updatedRaw ?? "").trim());
 
   if (followUp === FOLLOW_UP_DATE_CLEAR_SENTINEL) return "";
+
+  if (options?.suppressSyntheticDefault) {
+    return followUp;
+  }
 
   const latestEnquiry = (() => {
     const createdMs = parseFollowUpTimestampMs(created);

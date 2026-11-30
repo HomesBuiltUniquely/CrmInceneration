@@ -40,6 +40,16 @@ export type DealRow = {
   designerName: string;
   /** Business booking date (`YYYY-MM-DD`). */
   bookingDate?: string | null;
+  /** Token recognition dates (Hub; YYYY-MM-DD). */
+  tokenTakenDate?: string | null;
+  tokenPaidDate?: string | null;
+  /** Hub-resolved token listing/recognition date. */
+  tokenRecognitionDate?: string | null;
+  /** Booking Done (10%) recognition dates (Hub; YYYY-MM-DD). */
+  bookingDoneDate?: string | null;
+  tenPercentPaidDate?: string | null;
+  /** Hub-resolved booking listing/recognition date. */
+  bookingRecognitionDate?: string | null;
   /** When Booking Done form was saved (prefer over submittedAt for display). */
   createdAt?: string | null;
   asset: string;

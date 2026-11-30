@@ -1553,6 +1553,8 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
               {onlineSuccessChip ? <div className="mt-3">{onlineSuccessChip}</div> : null}
               </section>
 
+              <RecognitionDatesSection deal={deal} summary={summary} />
+
               {paymentHistoryBlock}
 
               {error ? (
@@ -1619,8 +1621,110 @@ function buildSummaryFromDeal(deal: DealRow): PaymentHistoryResponse {
     remainingAmount: deal.remainingAmount,
     extraAmountReceived: deal.extraAmountReceived,
     totalAmountReceived: deal.totalAmountReceived,
+    bookingDate: deal.bookingDate ?? null,
+    tokenTakenDate: deal.tokenTakenDate ?? null,
+    tokenPaidDate: deal.tokenPaidDate ?? null,
+    tokenRecognitionDate: deal.tokenRecognitionDate ?? null,
+    bookingDoneDate: deal.bookingDoneDate ?? null,
+    tenPercentPaidDate: deal.tenPercentPaidDate ?? null,
+    bookingRecognitionDate: deal.bookingRecognitionDate ?? null,
     history: [],
   };
+}
+
+function pickRecognitionDate(
+  primary: string | null | undefined,
+  fallback: string | null | undefined,
+): string {
+  return formatBookingDateDisplay(primary ?? fallback);
+}
+
+function DateFact({
+  label,
+  value,
+  tone = "neutral",
+}: {
+  label: string;
+  value: string;
+  tone?: "token" | "booking" | "neutral";
+}) {
+  const empty = value === "—";
+  const shell =
+    tone === "token"
+      ? "border-amber-100 bg-amber-50/70"
+      : tone === "booking"
+        ? "border-sky-100 bg-sky-50/70"
+        : "border-[#e8edf3] bg-white";
+  return (
+    <div className={`rounded-xl border px-3.5 py-3 ${shell}`}>
+      <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#94a3b8]">
+        {label}
+      </p>
+      <p
+        className={`mt-1.5 text-[15px] font-semibold tabular-nums ${
+          empty ? "text-[#cbd5e1]" : "text-[#0f172a]"
+        }`}
+      >
+        {value}
+      </p>
+    </div>
+  );
+}
+
+function RecognitionDatesSection({
+  deal,
+  summary,
+}: {
+  deal: DealRow | null;
+  summary: PaymentHistoryResponse | null;
+}) {
+  if (!deal && !summary) return null;
+
+  const listingType = deal?.listingType;
+  const tokenTaken = pickRecognitionDate(summary?.tokenTakenDate, deal?.tokenTakenDate);
+  const bookingDone = pickRecognitionDate(summary?.bookingDoneDate, deal?.bookingDoneDate);
+
+  // Token (10% still remaining) → only token taken date.
+  // Booking done / direct 10% → only booking done date.
+  const isTokenStage = listingType === "token";
+  const showTokenDate = isTokenStage;
+  const showBookingDate = !isTokenStage;
+
+  if (!showTokenDate && !showBookingDate) return null;
+
+  const value = showTokenDate ? tokenTaken : bookingDone;
+  const hasValue = value !== "—";
+
+  return (
+    <section className="rounded-2xl border border-[#e8edf3] bg-[#f8fafc]/80 p-4">
+      <div>
+        <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#94a3b8]">
+          {showTokenDate ? "Token date" : "Booking date"}
+        </p>
+        <p className="mt-1 text-[12px] text-[#64748b]">
+          {showTokenDate
+            ? "Token taken date while 10% booking is still remaining."
+            : "Booking done date for this completed 10% booking."}
+        </p>
+      </div>
+
+      <div className="mt-4 grid grid-cols-1">
+        {showTokenDate ? (
+          <DateFact label="Token taken date" value={tokenTaken} tone="token" />
+        ) : (
+          <DateFact label="Booking done date" value={bookingDone} tone="booking" />
+        )}
+      </div>
+
+      {!hasValue ? (
+        <p className="mt-3 text-[12px] text-[#94a3b8]">
+          {showTokenDate
+            ? "No token taken date set on this deal yet."
+            : "No booking done date set on this deal yet."}
+        </p>
+      ) : null}
+    </section>
+  );
 }
 
 function SummaryCard({

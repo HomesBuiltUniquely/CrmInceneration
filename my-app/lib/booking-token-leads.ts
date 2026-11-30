@@ -35,7 +35,7 @@ import type {
   TokenStatus,
   CancellationApprovalStatus,
 } from "@/app/Components/BookingToken/types";
-import { displayDash } from "@/lib/booking-token-display-format";
+import { displayDash, normalizeBookingCalendarDate } from "@/lib/booking-token-display-format";
 import { resolveBookingTokenProjectAmount } from "@/lib/booking-token-project-amount";
 
 export const RECENT_LEDGER_ITEM_LIMIT = 5;
@@ -262,6 +262,39 @@ export function bookingTokenDealToDealRow(deal: BookingTokenDeal): DealRow {
     assign: resolveAssigneeName(deal),
     designerName: resolveDesignerName(deal),
     bookingDate: resolveBookingDate(deal),
+    tokenTakenDate:
+      normalizeBookingCalendarDate(
+        readOptionalDealString(deal, "tokenTakenDate", "token_taken_date") ??
+          deal.tokenTakenDate,
+      ),
+    tokenPaidDate:
+      normalizeBookingCalendarDate(
+        readOptionalDealString(deal, "tokenPaidDate", "token_paid_date") ??
+          deal.tokenPaidDate,
+      ),
+    tokenRecognitionDate:
+      normalizeBookingCalendarDate(
+        readOptionalDealString(deal, "tokenRecognitionDate", "token_recognition_date") ??
+          deal.tokenRecognitionDate,
+      ),
+    bookingDoneDate:
+      normalizeBookingCalendarDate(
+        readOptionalDealString(deal, "bookingDoneDate", "booking_done_date") ??
+          deal.bookingDoneDate,
+      ),
+    tenPercentPaidDate:
+      normalizeBookingCalendarDate(
+        readOptionalDealString(deal, "tenPercentPaidDate", "ten_percent_paid_date") ??
+          deal.tenPercentPaidDate,
+      ),
+    bookingRecognitionDate:
+      normalizeBookingCalendarDate(
+        readOptionalDealString(
+          deal,
+          "bookingRecognitionDate",
+          "booking_recognition_date",
+        ) ?? deal.bookingRecognitionDate,
+      ),
     createdAt:
       readOptionalDealString(deal, "createdAt", "created_at") ?? deal.createdAt ?? null,
     asset: assetParts.join(" · "),
