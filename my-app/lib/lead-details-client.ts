@@ -437,7 +437,8 @@ export async function postManualActivity(
   id: string,
   activityType: "CALL" | "WHATSAPP" | "SMS" | "NOTE" | "ASSIGNMENT",
   value: string
-): Promise<string> {
+): Promise<import("@/lib/complete-task-attachments").PostManualActivityResult> {
+  const { parseManualActivityResponse } = await import("@/lib/complete-task-attachments");
   const res = await fetch(`/api/crm/lead/${leadType}/${id}/activity`, {
     method: "POST",
     credentials: "include",
@@ -456,7 +457,7 @@ export async function postManualActivity(
       ),
     );
   }
-  return text;
+  return parseManualActivityResponse(text);
 }
 
 /** Activity text after Presales verify / sales handoff (WhatsApp, IVR, etc.). */
