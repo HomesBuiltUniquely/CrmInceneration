@@ -10,6 +10,7 @@ import { CRM_ROLE_STORAGE_KEY, normalizeRole } from "@/lib/auth/api";
 import { canAccessBookingTokenDashboard } from "@/lib/roleUtils";
 import {
   DEFAULT_BOOKING_DATE_FILTER,
+  localCalendarMonthKey,
   type BookingDateFilterState,
 } from "@/lib/booking-token-date-filter";
 import {
@@ -58,6 +59,34 @@ export default function BookingTokenClient() {
     setRole(stored);
     setAllowed(true);
   }, [router]);
+
+  /**
+   * Keep “This month” on the live calendar month.
+   * If the page stays open past month-end, roll default (and active currentMonth) forward.
+   */
+  useEffect(() => {
+    let monthKey = localCalendarMonthKey();
+    const syncMonth = () => {
+      const next = localCalendarMonthKey();
+      if (next === monthKey) return;
+      monthKey = next;
+      setDateFilter((prev) =>
+        prev.preset === "currentMonth" ? { ...DEFAULT_BOOKING_DATE_FILTER } : prev,
+      );
+      setKpiRefresh((n) => n + 1);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") syncMonth();
+    };
+    window.addEventListener("focus", syncMonth);
+    document.addEventListener("visibilitychange", onVisible);
+    const timer = window.setInterval(syncMonth, 60_000);
+    return () => {
+      window.removeEventListener("focus", syncMonth);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     if (!fromBookingDone || !highlightId) return;

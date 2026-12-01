@@ -2,10 +2,18 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { isQuoteDelayed, meetingBoardStats, sortMeetingsForList, type MeetingRecord } from "@/lib/meeting-management-data";
+import {
+  collapseMeetingsByGroupKey,
+  isQuoteDelayed,
+  meetingBoardStats,
+  sortMeetingsForList,
+  type MeetingRecord,
+} from "@/lib/meeting-management-data";
 import {
   isMeetingSuccessfulProgress,
+  MEETING_KIND_FILTER_OPTIONS,
   MEETING_PROGRESS_FILTER_OPTIONS,
+  meetingKindMatchesFilter,
   meetingProgressMatchesFilter,
   type MeetingProgress,
 } from "@/lib/meeting-progress";
@@ -19,7 +27,7 @@ import { MeetingHeaderMenus } from "./MeetingHeaderMenus";
 import { focusRing, hoverLift } from "./motion";
 import { MeetingsTable } from "./MeetingsTable";
 import { MeetingsToolbar } from "./MeetingsToolbar";
-import { useMeetingFilters, type MeetingTab } from "./useMeetingFilters";
+import { useMeetingFilters, type MeetingKindFilter, type MeetingTab } from "./useMeetingFilters";
 
 const numberFormat = new Intl.NumberFormat("en-IN");
 
@@ -104,13 +112,24 @@ export function MeetingsPage({
     const focused = filters.quoteSent || filters.quoteDelayed;
     const source = filters.quoteSent ? quoteSentMeetings : meetings;
     const needle = filters.q.trim().toLowerCase();
-    return sortMeetingsForList(source.filter((row) => {
+    const matched = sortMeetingsForList(source.filter((row) => {
       if (!dateInBoardRange(row.date, boardDates)) return false;
       if (filters.designerIds.length && !filters.designerIds.includes(row.assignee)) return false;
       if (filters.salesIds.length && !filters.salesIds.includes(row.assignedSalesName ?? "")) return false;
       if (filters.branchIds.length && !filters.branchIds.some((branch) => sameBranch(row.branch, branch))) return false;
       if (
+        !meetingKindMatchesFilter(row.meetingKind, filters.meetingKinds, {
+          meetingKind: row.meetingKind,
+          meetingLabel: row.meetingLabel,
+          meetingLevel: row.meetingLevel,
+          milestoneSubStage: row.milestoneSubStage,
+        })
+      ) {
+        return false;
+      }
+      if (
         !meetingProgressMatchesFilter(row.progress, progressFilter, {
+          meetingKind: row.meetingKind,
           meetingLabel: row.meetingLabel,
           meetingLevel: row.meetingLevel,
           milestoneSubStage: row.milestoneSubStage,
@@ -131,9 +150,14 @@ export function MeetingsPage({
       if (!focused && filters.overdue && !row.needsOutcome) return false;
       if (!focused && filters.labels.length && !filters.labels.some((label) => label.toLowerCase() === row.meetingType.toLowerCase())) return false;
       if (!needle) return true;
-      const hay = `${row.customer} ${row.leadId ?? ""} ${row.assignee} ${row.phone} ${row.salesName ?? ""} ${row.assignedSalesName ?? ""}`.toLowerCase();
+      const hay = `${row.customer} ${row.leadId ?? ""} ${row.assignee} ${row.phone} ${row.salesName ?? ""} ${row.assignedSalesName ?? ""} ${row.meetingKind ?? ""}`.toLowerCase();
       return hay.includes(needle);
     }));
+    // Progress filters need every matching attempt; otherwise collapse lead+kind to latest only.
+    if (!focused && progressFilter.length === 0) {
+      return sortMeetingsForList(collapseMeetingsByGroupKey(matched));
+    }
+    return matched;
   }, [boardDates, filters, meetings, progressFilter, quoteSentMeetings]);
 
   const displayTotal = loading && meetings.length === 0 && quoteSentMeetings.length === 0 ? null : filtered.length;
@@ -181,6 +205,16 @@ export function MeetingsPage({
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
+        <KindChips
+          selected={filters.meetingKinds}
+          onPick={(kinds) =>
+            filters.write({
+              meetingKinds: kinds,
+              quoteSent: false,
+              quoteDelayed: false,
+            })
+          }
+        />
         <div className="relative z-30 inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-2xl border border-[#E6EAF0] bg-white p-1 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
           <StatusMenu
             tab={filters.tab}
@@ -266,6 +300,7 @@ export function MeetingsPage({
                 branchIds: [],
                 labels: [],
                 progress: [],
+                meetingKinds: [],
                 preset: "",
                 dateFrom: "",
                 dateTo: "",
@@ -333,6 +368,48 @@ function matchesTab(row: MeetingRecord, tab: MeetingTab): boolean {
   if (tab === "today") return row.dayOffset === 0 && row.meetingStatus !== "CANCELLED";
   if (tab === "upcoming") return row.dayOffset > 0 && row.status !== "COMPLETED" && row.meetingStatus !== "CANCELLED";
   return row.status === "COMPLETED" && row.meetingStatus !== "CANCELLED";
+}
+
+function KindChips({
+  selected,
+  onPick,
+}: {
+  selected: MeetingKindFilter[];
+  onPick: (kinds: MeetingKindFilter[]) => void;
+}) {
+  const active = selected[0] ?? "";
+  return (
+    <div
+      className="inline-flex items-center gap-0.5 rounded-2xl border border-[#E6EAF0] bg-white p-1 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+      role="group"
+      aria-label="Meeting kind"
+    >
+      <button
+        type="button"
+        onClick={() => onPick([])}
+        className={`inline-flex h-8 items-center rounded-lg px-2.5 text-[12px] font-semibold ${focusRing} ${
+          !active ? "bg-[#F3F5F8] text-[#14171F]" : "text-[#5B6778] hover:bg-[#F8FAFC]"
+        }`}
+      >
+        All
+      </button>
+      {MEETING_KIND_FILTER_OPTIONS.map((option) => {
+        const isOn = active === option.id;
+        return (
+          <button
+            key={option.id}
+            type="button"
+            onClick={() => onPick(isOn ? [] : [option.id])}
+            className={`inline-flex h-8 items-center rounded-lg px-2.5 text-[12px] font-semibold ${focusRing} ${
+              isOn ? "bg-[#F3F5F8] text-[#14171F]" : "text-[#5B6778] hover:bg-[#F8FAFC]"
+            }`}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 type StatusMenuPick =

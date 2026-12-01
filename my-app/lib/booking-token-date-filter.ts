@@ -15,22 +15,21 @@ export type BookingDateFilterState = {
   customTo: string;
 };
 
-/** Booking/Token pages default: no date cut. */
+/**
+ * Booking/Token + Insights default: current calendar month (local).
+ * Range is always “today’s month” — when the calendar month changes, filters roll over
+ * automatically (not a frozen custom From/To).
+ * Use preset `all` for all-time.
+ */
 export const DEFAULT_BOOKING_DATE_FILTER: BookingDateFilterState = {
-  preset: "all",
+  preset: "currentMonth",
   customFrom: "",
   customTo: "",
 };
 
-/**
- * Insights default: current calendar month (local).
- * Resets automatically every new month (range is always “today’s month”, not a frozen custom range).
- * Use preset `all` for all-time (My Leads–accurate full inventory).
- */
+/** Same default as Booking/Token — current month auto-rolls. */
 export const DEFAULT_INSIGHTS_DATE_FILTER: BookingDateFilterState = {
-  preset: "currentMonth",
-  customFrom: "",
-  customTo: "",
+  ...DEFAULT_BOOKING_DATE_FILTER,
 };
 
 export type ResolvedBookingDateRange = {
@@ -189,10 +188,18 @@ export function bookingDateFilterQueryParams(
 }
 
 export function isBookingDateFilterActive(filter: BookingDateFilterState): boolean {
-  if (filter.preset === "all") return false;
-  if (filter.preset === "currentMonth") return true;
+  // Current month is the default baseline — not an “extra” filter chip.
+  if (filter.preset === "currentMonth") return false;
+  if (filter.preset === "all") return true;
   if (filter.preset !== "custom") return true;
   return Boolean(filter.customFrom.trim() || filter.customTo.trim());
+}
+
+/** Local `YYYY-MM` — used to detect calendar month rollover while the page stays open. */
+export function localCalendarMonthKey(now = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  return `${y}-${m}`;
 }
 
 export function bookingDateFilterSummary(filter: BookingDateFilterState): string {

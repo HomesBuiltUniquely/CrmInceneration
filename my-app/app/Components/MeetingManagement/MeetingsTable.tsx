@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import type { MeetingRecord } from "@/lib/meeting-management-data";
+import { loadMeetingLeadAttempts } from "@/lib/meeting-management-api";
+import { meetingGroupKey, type MeetingRecord } from "@/lib/meeting-management-data";
+import { resolveMeetingKind } from "@/lib/meeting-progress";
 import { EmptyState } from "./EmptyState";
 import { MeetingRow } from "./MeetingRow";
 import { Pagination } from "./Pagination";
@@ -51,15 +53,73 @@ export function MeetingsTable({
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   const rangeStart = total === 0 ? 0 : (page - 1) * pageSize + 1;
   const rangeEnd = Math.min(page * pageSize, total);
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
+  const [historyByKey, setHistoryByKey] = useState<Record<string, MeetingRecord[]>>({});
+  const [loadingKeys, setLoadingKeys] = useState<Set<string>>(() => new Set());
+
+  const pageSignature = rows.map((row) => `${meetingGroupKey(row)}:${row.appointmentId ?? row.id}`).join("|");
+  useEffect(() => {
+    setExpandedKeys(new Set());
+    setHistoryByKey({});
+    setLoadingKeys(new Set());
+  }, [page, pageSize, pageSignature]);
+
+  const toggleHistory = async (row: MeetingRecord) => {
+    const key = meetingGroupKey(row);
+    if (expandedKeys.has(key)) {
+      setExpandedKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+      return;
+    }
+    setExpandedKeys((prev) => new Set(prev).add(key));
+    if (historyByKey[key] || !row.leadId) return;
+    const leadType = (row.leadTypeCode || row.leadType || "").trim();
+    if (!leadType) return;
+    const meetingKind = resolveMeetingKind({
+      meetingKind: row.meetingKind,
+      meetingLabel: row.meetingLabel,
+      meetingLevel: row.meetingLevel,
+      milestoneSubStage: row.milestoneSubStage,
+    });
+    setLoadingKeys((prev) => new Set(prev).add(key));
+    try {
+      const payload = await loadMeetingLeadAttempts({
+        leadId: row.leadId,
+        leadType,
+        meetingKind,
+      });
+      const latestId = row.appointmentId ?? payload.latest?.appointmentId;
+      const history = (payload.history.length > 0 ? payload.history : payload.attempts.slice(1)).filter(
+        (attempt) => (attempt.appointmentId ?? attempt.id) !== latestId,
+      );
+      setHistoryByKey((prev) => ({ ...prev, [key]: history }));
+    } catch {
+      setHistoryByKey((prev) => ({ ...prev, [key]: [] }));
+    } finally {
+      setLoadingKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }
+  };
+
   return (
     <div>
       <style>{`
         .meeting-row td { background: #fff; transition: transform 200ms cubic-bezier(0.2,0.8,0.2,1); }
         .meeting-row:hover td, .meeting-row:focus-visible td { background: #f5faf8; }
+        .meeting-row-nested td { background: #F8FAFC; }
+        .meeting-row-nested:hover td, .meeting-row-nested:focus-visible td { background: #F1F5F9; }
         @media (prefers-reduced-motion: no-preference) {
           .meeting-row:hover td, .meeting-row:focus-visible td { transform: translateY(-3px); }
+          .meeting-row-nested:hover td, .meeting-row-nested:focus-visible td { transform: none; }
         }
         .meeting-row:hover, .meeting-row:focus-visible { filter: drop-shadow(0 8px 12px rgba(15,23,42,0.12)); }
+        .meeting-row-nested:hover, .meeting-row-nested:focus-visible { filter: none; }
         .meeting-row:hover td:first-child, .meeting-row:focus-visible td:first-child { border-radius: 12px 0 0 12px; }
         .meeting-row:hover td:last-child, .meeting-row:focus-visible td:last-child { border-radius: 0 12px 12px 0; }
         .meetings-table th:first-child,
@@ -113,16 +173,40 @@ export function MeetingsTable({
                   </td>
                 </tr>
               ) : (
-                rows.map((row, index) => (
-                  <MeetingRow
-                    key={`${row.appointmentId ?? "lead"}-${row.leadId ?? row.id}-${row.date}-${row.startMin}-${index}`}
-                    row={row}
-                    now={now}
-                    sequence={(page - 1) * pageSize + index + 1}
-                    onView={() => onView(row)}
-                    onReschedule={() => onReschedule(row)}
-                  />
-                ))
+                rows.map((row, index) => {
+                  const key = meetingGroupKey(row);
+                  const olderCount = row.historyCount ?? 0;
+                  const expanded = expandedKeys.has(key);
+                  const historyRows = historyByKey[key] ?? [];
+                  return (
+                    <Fragment key={`${row.appointmentId ?? "lead"}-${key}-${row.date}-${row.startMin}-${index}`}>
+                      <MeetingRow
+                        row={row}
+                        now={now}
+                        sequence={(page - 1) * pageSize + index + 1}
+                        historyExpanded={expanded}
+                        historyLoading={loadingKeys.has(key)}
+                        historyCount={olderCount}
+                        onView={() => onView(row)}
+                        onReschedule={() => onReschedule(row)}
+                        onToggleHistory={olderCount > 0 ? () => void toggleHistory(row) : undefined}
+                      />
+                      {expanded
+                        ? historyRows.map((attempt, historyIndex) => (
+                            <MeetingRow
+                              key={`history-${attempt.appointmentId ?? attempt.id}-${historyIndex}`}
+                              row={attempt}
+                              now={now}
+                              sequence={(page - 1) * pageSize + index + 1}
+                              nested
+                              onView={() => onView(attempt)}
+                              onReschedule={() => onReschedule(attempt)}
+                            />
+                          ))
+                        : null}
+                    </Fragment>
+                  );
+                })
               )}
             </motion.tbody>
           </AnimatePresence>
