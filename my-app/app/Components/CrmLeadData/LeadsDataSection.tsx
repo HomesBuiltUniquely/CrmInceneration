@@ -63,6 +63,14 @@ import { nestedStageForSelection } from "@/lib/milestone-filter-tree";
 import type { CrmNestedStage } from "@/types/crm-pipeline";
 import { getCrmAuthHeaders, readStoredCrmToken } from "@/lib/crm-client-auth";
 import { assignmentApi } from "@/lib/assignment-api";
+import { recoveryPoolApi } from "@/lib/recovery-pool-api";
+import {
+  filterRecoveryRowsBySearch,
+  mapRecoveryLeadToRow,
+  numericLeadIdFromRecoveryRow,
+  recoveryPoolSummaryTotals,
+} from "@/lib/recovery-pool-rows";
+import type { RecoveryPoolLead } from "@/lib/recovery-pool-api";
 import {
   assigneeRoleFromLead,
   isPresalesAssigneeRole,
@@ -1682,6 +1690,13 @@ export default function LeadsDataSection({
   const [previewResult, setPreviewResult] = useState<Record<string, unknown> | null>(null);
   const [assignmentError, setAssignmentError] = useState<string>("");
   const [showAssignModal, setShowAssignModal] = useState(false);
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [recoveryRows, setRecoveryRows] = useState<LeadRowModel[]>([]);
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
+  const [recoverySummaryCount, setRecoverySummaryCount] = useState<number | undefined>(undefined);
+  const [recoverySummaryLoading, setRecoverySummaryLoading] = useState(false);
+  const [includeGhostAssignees] = useState(true);
+  const [recoveryPoolError, setRecoveryPoolError] = useState<string | null>(null);
   const [deleteModalType, setDeleteModalType] = useState<"row" | "selected" | "all" | null>(null);
   const [deleteRowCandidate, setDeleteRowCandidate] = useState<LeadRowModel | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
@@ -4852,8 +4867,86 @@ export default function LeadsDataSection({
     if (insightTableMode !== null) {
       return;
     }
+    if (recoveryMode) {
+      return;
+    }
     void load();
-  }, [load, authRoleProp, currentRole, leadViewKey, milestoneStage, milestoneStageCategory, milestoneSubStage, insightTableMode]);
+  }, [load, authRoleProp, currentRole, leadViewKey, milestoneStage, milestoneStageCategory, milestoneSubStage, insightTableMode, recoveryMode]);
+
+  const refreshRecoverySummary = useCallback(async () => {
+    const roleKey = normalizeRole(authRoleProp ?? currentRole);
+    const adminWorkspace =
+      leadsWorkspace === "sales" || leadsWorkspace === "presales";
+    if (
+      (roleKey !== "SUPER_ADMIN" && roleKey !== "SALES_ADMIN") ||
+      !adminWorkspace
+    ) {
+      return;
+    }
+    setRecoverySummaryLoading(true);
+    try {
+      // Toolbar pill: stable count (ghosts on) independent of recovery-pool filter toggle.
+      const res = await recoveryPoolApi.summary(true);
+      if (res.countRecovery !== undefined) {
+        setRecoverySummaryCount(res.countRecovery);
+      } else if (res.countEmptyAssignee !== undefined) {
+        setRecoverySummaryCount(res.countEmptyAssignee);
+      }
+    } catch {
+      setRecoverySummaryCount(undefined);
+    } finally {
+      setRecoverySummaryLoading(false);
+    }
+  }, [authRoleProp, currentRole, leadsWorkspace]);
+
+  const loadRecoveryPool = useCallback(async () => {
+    setRecoveryLoading(true);
+    setRecoveryPoolError(null);
+    try {
+      const res = await recoveryPoolApi.list({
+        includeGhostAssignees,
+      });
+      const raw = (Array.isArray(res.leads) ? res.leads : []) as RecoveryPoolLead[];
+      setRecoveryRows(raw.map(mapRecoveryLeadToRow));
+      onHeatmapSummarySyncRef.current?.(recoveryPoolSummaryTotals(raw));
+      if (typeof res.count === "number") {
+        setRecoverySummaryCount(res.count);
+      }
+      clearSelection();
+      setPage(0);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed to load recovery pool";
+      setRecoveryPoolError(msg);
+      setRecoveryRows([]);
+      onHeatmapSummarySyncRef.current?.({ lead: 0, opportunity: 0 });
+    } finally {
+      setRecoveryLoading(false);
+    }
+  }, [clearSelection, includeGhostAssignees]);
+
+  useEffect(() => {
+    void refreshRecoverySummary();
+  }, [refreshRecoverySummary]);
+
+  useEffect(() => {
+    if (!recoveryMode) return;
+    void loadRecoveryPool();
+  }, [recoveryMode, loadRecoveryPool]);
+
+  const toggleRecoveryMode = useCallback(() => {
+    setRecoveryMode((prev) => {
+      const next = !prev;
+      if (next) {
+        onPresalesSummaryClear?.();
+      } else {
+        setRecoveryPoolError(null);
+        clearSelection();
+        onHeatmapSummarySyncRef.current?.(null);
+        void load();
+      }
+      return next;
+    });
+  }, [clearSelection, load, onPresalesSummaryClear]);
 
   const whatsappListActive = leadType.trim().toLowerCase() === "whatsapplead";
 
@@ -5067,14 +5160,18 @@ export default function LeadsDataSection({
   const myName = norm(currentUserName);
   const scopedTeamNames = managerTeamNamesFromHeader.length > 0 ? managerTeamNamesFromHeader : managerTeamNames;
   const teamSet = new Set(scopedTeamNames.map(norm));
-  const rows = baseRows;
+  const rows = recoveryMode
+    ? filterRecoveryRowsBySearch(recoveryRows, debouncedSearch)
+    : baseRows;
   const managerScopedView =
     currentRole === "SALES_MANAGER" &&
     (leadView === "my" || leadView === "team" || leadView === "combined");
   const visibleRows =
-    insightTableMode !== null
+    recoveryMode
       ? rows.slice(page * size, page * size + size)
-      : rows;
+      : insightTableMode !== null
+        ? rows.slice(page * size, page * size + size)
+        : rows;
   const ivrCallFilterActive = isIvrCallFilterKey(leadType);
   /** Stage filter on: prefer filtered pool total (not stale full-pool badge). */
   const clientSideMilestoneFilterActive =
@@ -5091,7 +5188,9 @@ export default function LeadsDataSection({
       ? visibleFilteredTotal
       : rows.length;
   const total =
-    insightTableMode !== null
+    recoveryMode
+      ? rows.length
+      : insightTableMode !== null
       ? rows.length
       : adminMilestoneTableActive
         ? (adminMilestoneInventory ?? []).length
@@ -5269,13 +5368,26 @@ export default function LeadsDataSection({
       assignees: Array<{ userId: number; percentage?: number }>;
       reassignReason?: string;
       notifyCustomer?: boolean;
+      recoveryPool?: boolean;
     } = {
       leadType: toAssignmentLeadType(groupLeadType),
-      leadIds: groupLeads.map((lead) => Number(lead.id)),
+      leadIds: groupLeads.map((lead) =>
+        recoveryMode ? numericLeadIdFromRecoveryRow(lead) : Number(lead.id),
+      ),
       assignmentMode,
       assignees,
     };
-    if (bulkAssignNeedsReason && bulkReassignReason.trim()) {
+    if (recoveryMode) {
+      payload.recoveryPool = true;
+      const last =
+        groupLeads.length === 1
+          ? groupLeads[0]!.recoveryLastAssignee?.trim() || "UNKNOWN"
+          : "MIXED";
+      const reason =
+        bulkReassignReason.trim() ||
+        `RECOVERY_POOL: last=${last}`;
+      payload.reassignReason = reason;
+    } else if (bulkAssignNeedsReason && bulkReassignReason.trim()) {
       payload.reassignReason = bulkReassignReason.trim();
     }
     if (typeof notifyCustomer === "boolean") {
@@ -5367,7 +5479,11 @@ export default function LeadsDataSection({
       }
       clearSelection();
       setShowAssignModal(false);
-      await load();
+      if (recoveryMode) {
+        await Promise.all([loadRecoveryPool(), refreshRecoverySummary()]);
+      } else {
+        await load();
+      }
       notifySuccess(
         hasMixedLeadTypes
           ? `Bulk assign completed (${selectedLeadTypeSummary}).`
@@ -5872,6 +5988,18 @@ export default function LeadsDataSection({
           setInsightTableMode((prev) => (prev === mode ? null : mode))
         }
         hideTotalLeadsPill={isPresalesRole(authRoleProp ?? currentRole)}
+        showUnassignedPill={
+          (clientScopeRoleKey === "SUPER_ADMIN" || clientScopeRoleKey === "SALES_ADMIN") &&
+          (leadsWorkspace === "sales" || leadsWorkspace === "presales")
+        }
+        unassignedRecoveryCount={
+          recoverySummaryCount !== undefined
+            ? recoverySummaryCount.toLocaleString()
+            : undefined
+        }
+        unassignedRecoveryLoading={recoverySummaryLoading}
+        recoveryModeActive={recoveryMode}
+        onUnassignedPillClick={toggleRecoveryMode}
         onResetPresalesSummary={onPresalesSummaryClear}
         showDeleteAllButton={showDeleteAll}
         deleteAllLabel={leadType === "all" ? "Delete All" : `Delete All (${toAssignmentLeadType(leadType)})`}
@@ -5964,7 +6092,7 @@ export default function LeadsDataSection({
         </div>
       </section>
       ) : null}
-      {error ? (
+      {error && !recoveryMode ? (
         <div className={`${LEADS_PAGE_CONTAINER_CLASS} mt-2 text-[12px] text-[var(--crm-danger-text)]`}>
           {error}
           {process.env.NODE_ENV === "development" ? (
@@ -5980,7 +6108,7 @@ export default function LeadsDataSection({
       ) : null}
       <LeadsTable
         rows={visibleRows}
-        loading={loading}
+        loading={recoveryMode ? recoveryLoading : loading}
         page={page}
         totalPages={totalPages}
         pageSize={size}
@@ -5993,6 +6121,8 @@ export default function LeadsDataSection({
         onAssignRow={canBulkAssign ? (row) => void openRowAssignModal(row) : undefined}
         leadsWorkspace={leadsWorkspace}
         searchQuery={debouncedSearch}
+        emptyStateError={recoveryMode ? recoveryPoolError : null}
+        recoveryModeActive={recoveryMode}
         highlightRowId={highlightRowId}
         onHighlightConsumed={onHighlightConsumed}
       />

@@ -82,47 +82,62 @@ function insightKeyForLeadTypeLabel(
   return null;
 }
 
-function Pill({
+function HangingCountPill({
   label,
   value,
   secondaryValue,
   secondaryTitle = "All rows (with duplicates)",
   active,
+  onClick,
+  title,
 }: {
   label: string;
   value?: number | string;
-  /** Shown to the right of `value` (e.g. all rows with duplicates). */
+  /** Second chip when hovering (e.g. all rows with duplicates). */
   secondaryValue?: number | string;
   secondaryTitle?: string;
   active?: boolean;
+  onClick?: () => void;
+  title?: string;
 }) {
+  const countLabel =
+    value !== undefined && value !== "—" ? `${label}: ${value}` : `${label}: hover for count`;
+  const hoverTitle = title ?? countLabel;
+
   return (
     <button
       type="button"
-      className={`flex items-center gap-2 rounded-full px-4 py-2 text-[12px] font-semibold ${
+      title={hoverTitle}
+      aria-label={countLabel}
+      onClick={onClick}
+      className={`group relative z-10 inline-flex items-center rounded-full px-4 py-2 text-[12px] font-semibold transition-colors ${
         active
           ? "bg-[var(--crm-accent-soft)] text-[var(--crm-accent)] ring-1 ring-[var(--crm-accent-ring)]"
-          : "text-[var(--crm-text-secondary)] hover:bg-[var(--crm-surface-subtle)]"
+          : "bg-[var(--crm-surface)] text-[var(--crm-text-secondary)] ring-1 ring-[var(--crm-border)] hover:bg-[var(--crm-surface-subtle)]"
       }`}
     >
-      <span>{label}</span>
-      {value !== undefined ? (
-        <span
-          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${active ? "bg-[var(--crm-accent)] text-white" : "bg-[var(--crm-surface-subtle)] text-[var(--crm-text-muted)]"}`}
-        >
-          {value}
-        </span>
-      ) : null}
-      {secondaryValue !== undefined ? (
-        <span
-          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-            active
-              ? "bg-[var(--crm-surface)] text-[var(--crm-text-secondary)] ring-1 ring-[var(--crm-border)]"
-              : "bg-[var(--crm-surface-subtle)] text-[var(--crm-text-muted)]"
-          }`}
-          title={secondaryTitle}
-        >
-          {secondaryValue}
+      <span className="whitespace-nowrap">{label}</span>
+      {value !== undefined || secondaryValue !== undefined ? (
+        <span className="pointer-events-none absolute left-1/2 top-full z-20 mt-1.5 flex -translate-x-1/2 translate-y-1 items-center gap-1 opacity-0 transition-[opacity,transform] duration-200 group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100">
+          {value !== undefined ? (
+            <span
+              className={`inline-flex min-w-[2rem] items-center justify-center rounded-full px-2.5 py-1 text-[10px] font-bold tabular-nums shadow-[0_4px_14px_rgba(15,23,42,0.14)] ring-1 ${
+                active
+                  ? "bg-[var(--crm-accent)] text-white ring-[var(--crm-accent)]"
+                  : "bg-[var(--crm-surface)] text-[var(--crm-text-primary)] ring-[var(--crm-accent-ring)]"
+              }`}
+            >
+              {value}
+            </span>
+          ) : null}
+          {secondaryValue !== undefined ? (
+            <span
+              title={secondaryTitle}
+              className="inline-flex min-w-[2rem] items-center justify-center rounded-full bg-[var(--crm-surface)] px-2.5 py-1 text-[10px] font-semibold tabular-nums text-[var(--crm-text-secondary)] shadow-[0_4px_14px_rgba(15,23,42,0.1)] ring-1 ring-[var(--crm-border)]"
+            >
+              {secondaryValue}
+            </span>
+          ) : null}
         </span>
       ) : null}
     </button>
@@ -289,6 +304,12 @@ type LeadsToolbarProps = {
   onInsightNavigate?: (mode: Exclude<InsightTableMode, null>) => void;
   /** Presales heatmap uses Total / Verified cards — hide duplicate total pill. */
   hideTotalLeadsPill?: boolean;
+  /** SUPER_ADMIN sales pool: unassigned / recovery count (hover to reveal). */
+  unassignedRecoveryCount?: number | string;
+  unassignedRecoveryLoading?: boolean;
+  recoveryModeActive?: boolean;
+  onUnassignedPillClick?: () => void;
+  showUnassignedPill?: boolean;
   /** Clear presales month summary when user resets filters from the toolbar. */
   onResetPresalesSummary?: () => void;
   onResetAll?: () => void;
@@ -355,6 +376,11 @@ export default function LeadsToolbar({
   insightActive = null,
   onInsightNavigate,
   hideTotalLeadsPill = false,
+  unassignedRecoveryCount,
+  unassignedRecoveryLoading = false,
+  recoveryModeActive = false,
+  onUnassignedPillClick,
+  showUnassignedPill = false,
   onResetPresalesSummary,
   onResetAll,
   leadsWorkspace = "sales",
@@ -729,7 +755,7 @@ export default function LeadsToolbar({
               <span>Sort</span>
             </button>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 pb-3">
             <button
               type="button"
               onClick={() => setOpenLeadTypes((v) => !v)}
@@ -745,7 +771,7 @@ export default function LeadsToolbar({
             {hideTotalLeadsPill ? null : isSuperAdmin &&
             (superAdminCrossPoolSearchActive || superAdminSearchPoolTotals) ? (
               <>
-                <Pill
+                <HangingCountPill
                   label="Sales"
                   value={
                     loading || !superAdminSearchPoolTotals
@@ -754,7 +780,7 @@ export default function LeadsToolbar({
                   }
                   active
                 />
-                <Pill
+                <HangingCountPill
                   label="Presales"
                   value={
                     loading || !superAdminSearchPoolTotals
@@ -765,24 +791,42 @@ export default function LeadsToolbar({
                 />
               </>
             ) : (
-              <Pill
-                label="Total Leads"
-                value={
-                  loading
-                    ? "—"
-                    : totalLeadsPillLabel ??
-                      (totalLeadsPillPrimary === undefined
+              <>
+                <HangingCountPill
+                  label="Total Leads"
+                  title="Hover for total count"
+                  value={
+                    loading
+                      ? "—"
+                      : totalLeadsPillLabel ??
+                        (totalLeadsPillPrimary === undefined
+                          ? "—"
+                          : totalLeadsPillPrimary.toLocaleString())
+                  }
+                  secondaryValue={
+                    showAdminCustomersRowsPill || loading || totalLeadsPillSecondary === undefined
+                      ? undefined
+                      : totalLeadsPillSecondary.toLocaleString()
+                  }
+                  secondaryTitle={totalLeadsSecondaryTitle}
+                  active={!recoveryModeActive}
+                />
+                {showUnassignedPill ? (
+                  <HangingCountPill
+                    label="Unassigned"
+                    title="Click to open recovery pool · hover for count"
+                    active={recoveryModeActive}
+                    onClick={() => onUnassignedPillClick?.()}
+                    value={
+                      unassignedRecoveryLoading
                         ? "—"
-                        : totalLeadsPillPrimary.toLocaleString())
-                }
-                secondaryValue={
-                  showAdminCustomersRowsPill || loading || totalLeadsPillSecondary === undefined
-                    ? undefined
-                    : totalLeadsPillSecondary.toLocaleString()
-                }
-                secondaryTitle={totalLeadsSecondaryTitle}
-                active
-              />
+                        : unassignedRecoveryCount !== undefined
+                          ? String(unassignedRecoveryCount)
+                          : "—"
+                    }
+                  />
+                ) : null}
+              </>
             )}
             {showDeleteAllButton ? (
               <button
