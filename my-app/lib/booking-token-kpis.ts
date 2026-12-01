@@ -1,6 +1,17 @@
 import type { BookingTokenTab, DealRow, KpiCard } from "@/app/Components/BookingToken/types";
 import { formatQuoteAmount } from "@/lib/crm-quote-links";
 import { filterDealRowsForTab } from "@/lib/booking-token-deals-fetch";
+import { resolveBookingTokenProjectAmount } from "@/lib/booking-token-project-amount";
+
+/** Full project / quote value — never collected or 10% target. */
+function projectAmountOf(row: DealRow): number {
+  return resolveBookingTokenProjectAmount({
+    listingType: row.listingType,
+    tokenAmount: row.tokenAmount,
+    bookingAmount: row.bookingAmount,
+    dealValue: row.dealValueAmount,
+  });
+}
 
 export function formatCompactInr(amount: number): string {
   if (!Number.isFinite(amount) || amount <= 0) return formatQuoteAmount(0);
@@ -84,23 +95,29 @@ export function computeBookingTokenKpis(
   const bookingDone = active.filter(isBookingTenPercentComplete);
   const tokenDeals = active.filter((row) => row.listingType === "token");
 
-  const totalBookingValue = bookingDone.reduce((sum, row) => sum + row.tenPercentAmount, 0);
-  const totalTenPercentTargets = active.reduce((sum, row) => sum + row.tenPercentAmount, 0);
-  const bookingValuePct =
-    totalTenPercentTargets > 0 ? (totalBookingValue / totalTenPercentTargets) * 100 : 0;
-
-  const preBookingDeposits = tokenDeals.reduce((sum, row) => sum + row.paidAmount, 0);
+  // Project / quote value (tokenAmount / bookingAmount) — not collected or 10% target.
+  const totalBookingValue = bookingDone.reduce((sum, row) => sum + projectAmountOf(row), 0);
+  const totalTokenValue = tokenDeals.reduce((sum, row) => sum + projectAmountOf(row), 0);
+  const grossBookingValue = totalBookingValue + totalTokenValue;
+  const totalPipelineValue = grossBookingValue;
   const pendingTokens = tokenDeals.length;
 
   const bookingDoneBar =
     active.length > 0 ? Math.min(100, Math.round((bookingDone.length / active.length) * 100)) : 0;
-  const bookingValueBar = Math.min(100, Math.round(bookingValuePct));
+  const tokenValueBar =
+    totalPipelineValue > 0
+      ? Math.min(100, Math.round((totalTokenValue / totalPipelineValue) * 100))
+      : totalTokenValue > 0
+        ? 8
+        : 0;
   const tokenBar =
     active.length > 0 ? Math.min(100, Math.round((pendingTokens / active.length) * 100)) : 0;
-  const depositBar =
-    totalTenPercentTargets > 0
-      ? Math.min(100, Math.round((preBookingDeposits / totalTenPercentTargets) * 100))
-      : 0;
+  const grossBar =
+    totalPipelineValue > 0
+      ? 100
+      : grossBookingValue > 0
+        ? 8
+        : 0;
 
   return [
     {
@@ -113,13 +130,13 @@ export function computeBookingTokenKpis(
       barWidth: bookingDoneBar || (totalBookingValue > 0 ? 8 : 0),
     },
     {
-      id: "rate",
-      label: "Booking Value",
-      value: `${bookingValuePct.toFixed(1)}%`,
-      trend: "of 10% target",
-      trendUp: bookingValuePct >= 50,
+      id: "token-value",
+      label: "Token Value",
+      value: formatCompactInr(totalTokenValue),
+      trend: `${tokenDeals.length} token${tokenDeals.length === 1 ? "" : "s"}`,
+      trendUp: totalTokenValue > 0,
       barTone: "green",
-      barWidth: bookingValueBar,
+      barWidth: tokenValueBar,
     },
     {
       id: "pending",
@@ -132,13 +149,13 @@ export function computeBookingTokenKpis(
       barWidth: tokenBar,
     },
     {
-      id: "deposits",
-      label: "Pre-Booking Deposits",
-      value: formatCompactInr(preBookingDeposits),
-      trend: `${tokenDeals.length} token${tokenDeals.length === 1 ? "" : "s"}`,
-      trendUp: preBookingDeposits > 0,
+      id: "gross",
+      label: "Gross Booking Value",
+      value: formatCompactInr(grossBookingValue),
+      trend: `${bookingDone.length + tokenDeals.length} deals`,
+      trendUp: grossBookingValue > 0,
       barTone: "green",
-      barWidth: depositBar,
+      barWidth: grossBar,
     },
   ];
 }

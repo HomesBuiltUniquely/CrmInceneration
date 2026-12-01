@@ -1,3 +1,30 @@
+/** Hub `meetingKind` values used on board filters / badges. */
+export const MEETING_KIND_CODES = ["PRE10", "DRR", "DESIGN_ONLY", "OTHER"] as const;
+
+export type MeetingKind = (typeof MEETING_KIND_CODES)[number];
+
+export const MEETING_KIND_FILTER_OPTIONS: Array<{ id: "PRE10" | "DRR"; label: string }> = [
+  { id: "PRE10", label: "Pre-10" },
+  { id: "DRR", label: "DRR" },
+];
+
+export function normalizeMeetingKind(raw?: string | null): MeetingKind | undefined {
+  const key = (raw ?? "").trim().toUpperCase().replace(/[\s-]+/g, "_");
+  if (key === "PRE10" || key === "PRE_10" || key === "PRE-10") return "PRE10";
+  if (key === "DRR") return "DRR";
+  if (key === "DESIGN_ONLY" || key === "DESIGNONLY") return "DESIGN_ONLY";
+  if (key === "OTHER") return "OTHER";
+  return undefined;
+}
+
+export function meetingKindBadgeLabel(kind?: MeetingKind | null): string {
+  if (kind === "PRE10") return "Pre-10";
+  if (kind === "DRR") return "DRR";
+  if (kind === "DESIGN_ONLY") return "Design";
+  if (kind === "OTHER") return "Other";
+  return "";
+}
+
 /** Board `progress` codes from `GET /v1/meetings/board`. */
 export const MEETING_PROGRESS_CODES = [
   "SCHEDULED",
@@ -190,19 +217,45 @@ export function isDesignRefinementMeetingLabel(label?: string | null): boolean {
   );
 }
 
-/** Open DRR calendar booking (for Meeting Scheduled (DRR) filter only). */
-export function isScheduledDrrMeeting(row: {
+type MeetingKindAware = {
+  meetingKind?: MeetingKind | string | null;
   meetingLabel?: string | null;
   meetingLevel?: string | null;
   milestoneSubStage?: string | null;
   meetingStatus?: string | null;
   progress?: string | null;
-}): boolean {
-  const isDrr =
+};
+
+export function isDrrMeetingKind(row: MeetingKindAware): boolean {
+  const kind = normalizeMeetingKind(
+    typeof row.meetingKind === "string" ? row.meetingKind : row.meetingKind ?? "",
+  );
+  if (kind === "DRR") return true;
+  if (kind === "PRE10" || kind === "DESIGN_ONLY" || kind === "OTHER") return false;
+  return (
     isDesignRefinementMeetingLabel(row.meetingLabel) ||
     isDesignRefinementMeetingLabel(row.meetingLevel) ||
-    isDesignRefinementMeetingLabel(row.milestoneSubStage);
-  if (!isDrr) return false;
+    isDesignRefinementMeetingLabel(row.milestoneSubStage)
+  );
+}
+
+/** Infer Pre-10 / DRR when Hub omits `meetingKind`. */
+export function resolveMeetingKind(row: MeetingKindAware): MeetingKind {
+  const fromHub = normalizeMeetingKind(
+    typeof row.meetingKind === "string" ? row.meetingKind : row.meetingKind ?? "",
+  );
+  if (fromHub) return fromHub;
+  if (isDrrMeetingKind(row)) return "DRR";
+  const label = (row.meetingLabel ?? "").trim().toLowerCase();
+  if (!label || label === "quote_meeting" || label.includes("pre-10") || label.includes("pre10")) {
+    return "PRE10";
+  }
+  return "OTHER";
+}
+
+/** Open DRR calendar booking (for Meeting Scheduled (DRR) filter only). */
+export function isScheduledDrrMeeting(row: MeetingKindAware): boolean {
+  if (!isDrrMeetingKind(row)) return false;
   if (row.meetingStatus === "CANCELLED" || row.meetingStatus === "RESCHEDULED") return false;
   if (isMeetingSuccessfulProgress(row.progress)) return false;
   if (normalizeMeetingProgressCode(row.progress ?? "") === "MEETING_ABANDONED") return false;
@@ -210,45 +263,35 @@ export function isScheduledDrrMeeting(row: {
 }
 
 /** Successful DRR visit (for Meeting Successful (DRR) filter only). */
-export function isSuccessfulDrrMeeting(row: {
-  meetingLabel?: string | null;
-  meetingLevel?: string | null;
-  milestoneSubStage?: string | null;
-  meetingStatus?: string | null;
-  progress?: string | null;
-}): boolean {
-  const isDrr =
-    isDesignRefinementMeetingLabel(row.meetingLabel) ||
-    isDesignRefinementMeetingLabel(row.meetingLevel) ||
-    isDesignRefinementMeetingLabel(row.milestoneSubStage);
-  if (!isDrr) return false;
+export function isSuccessfulDrrMeeting(row: MeetingKindAware): boolean {
+  if (!isDrrMeetingKind(row)) return false;
   if (row.meetingStatus === "CANCELLED") return false;
   return isMeetingSuccessfulProgress(row.progress);
 }
 
 /** CRM Progress column for DRR rows — filters stay separate. */
-export function drrProgressDisplayLabel(row: {
-  meetingLabel?: string | null;
-  meetingLevel?: string | null;
-  milestoneSubStage?: string | null;
-  meetingStatus?: string | null;
-  progress?: string | null;
-}): string | undefined {
+export function drrProgressDisplayLabel(row: MeetingKindAware): string | undefined {
   if (isSuccessfulDrrMeeting(row)) return "Meeting Successful (DRR)";
   if (isScheduledDrrMeeting(row)) return "Scheduled (DRR)";
   return undefined;
+}
+
+/** True when a row matches the selected kind chips (All = empty). */
+export function meetingKindMatchesFilter(
+  rowKind: MeetingKind | string | undefined,
+  selected: Array<"PRE10" | "DRR">,
+  row?: MeetingKindAware,
+): boolean {
+  if (selected.length === 0) return true;
+  const kind = resolveMeetingKind({ ...row, meetingKind: rowKind ?? row?.meetingKind });
+  return selected.includes(kind as "PRE10" | "DRR");
 }
 
 /** True when a row matches the selected progress filters (umbrella expands). */
 export function meetingProgressMatchesFilter(
   rowProgress: string | undefined,
   selected: MeetingProgress[],
-  row?: {
-    meetingLabel?: string | null;
-    meetingLevel?: string | null;
-    milestoneSubStage?: string | null;
-    meetingStatus?: string | null;
-  },
+  row?: MeetingKindAware,
 ): boolean {
   if (selected.length === 0) return true;
   const code = normalizeMeetingProgressCode(rowProgress ?? "") ?? "SCHEDULED";
@@ -278,7 +321,7 @@ export function meetingProgressMatchesFilter(
   return false;
 }
 
-/** Drop SCHEDULED_DRR before calling Hub (Hub has no such progress code). */
+/** Drop SCHEDULED_DRR before calling Hub (Hub has no such progress code). Prefer `meetingKind`. */
 export function hubProgressQueryCodes(selected: MeetingProgress[]): MeetingProgress[] {
   const withoutDrr = selected.filter(
     (code) => code !== "SCHEDULED_DRR" && code !== "MEETING_SUCCESSFUL_DRR",
@@ -292,7 +335,7 @@ export function hubProgressQueryCodes(selected: MeetingProgress[]): MeetingProgr
   if (withoutDrr.length === 0) {
     // Narrow Hub to successful rows; client keeps only DRR successful.
     if (hasSuccessfulDrr) return successfulHubCodes;
-    if (selected.includes("SCHEDULED_DRR")) return [];
+    if (selected.includes("SCHEDULED_DRR")) return ["SCHEDULED"];
     return [];
   }
   const next = [...withoutDrr];
@@ -300,4 +343,16 @@ export function hubProgressQueryCodes(selected: MeetingProgress[]): MeetingProgr
     next.push(...successfulHubCodes);
   }
   return [...new Set(next)];
+}
+
+/** Hub `meetingKind` query values implied by kind chips + DRR progress filters. */
+export function hubMeetingKindQueryCodes(
+  selectedKinds: Array<"PRE10" | "DRR">,
+  selectedProgress: MeetingProgress[] = [],
+): Array<"PRE10" | "DRR"> {
+  const kinds = new Set<"PRE10" | "DRR">(selectedKinds);
+  if (selectedProgress.includes("SCHEDULED_DRR") || selectedProgress.includes("MEETING_SUCCESSFUL_DRR")) {
+    kinds.add("DRR");
+  }
+  return [...kinds];
 }

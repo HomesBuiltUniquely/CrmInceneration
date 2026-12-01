@@ -6,10 +6,19 @@ export function displayDash(value: string | null | undefined): string {
 }
 
 /** Business booking date from API (`YYYY-MM-DD`). */
+/** Normalize Hub calendar date (`YYYY-MM-DD` or ISO datetime) for display. */
+export function normalizeBookingCalendarDate(
+  isoDate: string | null | undefined,
+): string | null {
+  if (!isoDate?.trim()) return null;
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(isoDate.trim());
+  return match ? match[1] : null;
+}
+
 export function formatBookingDateDisplay(isoDate: string | null | undefined): string {
-  if (!isoDate?.trim()) return "—";
-  const trimmed = isoDate.trim();
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  const day = normalizeBookingCalendarDate(isoDate);
+  if (!day) return "—";
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
   if (!match) return "—";
   const [, y, m, d] = match;
   return `${d}/${m}/${y}`;

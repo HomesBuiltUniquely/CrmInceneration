@@ -50,6 +50,8 @@ export type CreateAppointmentBody = {
   meetingProgress?: "SCHEDULED" | "IN_PROGRESS" | "MEETING_ABANDONED" | "MEETING_SUCCESSFUL";
 };
 
+export type AppointmentScheduleMode = "CREATED" | "RESCHEDULED_EXISTING";
+
 export type CreateAppointmentResponse = {
   id?: number;
   designerName?: string;
@@ -63,6 +65,13 @@ export type CreateAppointmentResponse = {
   googleSyncStatus?: string;
   googleHtmlLink?: string;
   rescheduleCount?: number;
+  /** Hub: same open appointment updated vs new attempt after frozen outcome. */
+  scheduleMode?: AppointmentScheduleMode | string;
+  meetingKind?: "PRE10" | "DRR" | "DESIGN_ONLY" | "OTHER" | string;
+  /** Timed-out open attempts Hub just locked as Never Happen. */
+  persistedAbandonedIds?: number[];
+  /** Extra open duplicates Hub auto-cancelled. */
+  cancelledDuplicateIds?: number[];
   error?: string;
   details?: string;
 };
@@ -435,7 +444,12 @@ async function parseAppointmentWriteResponse(
 ): Promise<CreateAppointmentResponse> {
   let parsed: CreateAppointmentResponse = {};
   try {
-    parsed = text ? (JSON.parse(text) as CreateAppointmentResponse) : {};
+    const raw = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    const nested =
+      raw.data && typeof raw.data === "object" && !Array.isArray(raw.data)
+        ? (raw.data as Record<string, unknown>)
+        : raw;
+    parsed = { ...raw, ...nested } as CreateAppointmentResponse;
   } catch {
     throw new Error(text || `HTTP ${res.status}`);
   }

@@ -117,6 +117,15 @@ export type BookingTokenDeal = {
   submittedAt: string;
   /** Calendar booking date (`YYYY-MM-DD`). */
   bookingDate?: string;
+  /** Old-lead recognition backfill / Hub-resolved listing dates. */
+  tokenTakenDate?: string | null;
+  tokenPaidDate?: string | null;
+  bookingDoneDate?: string | null;
+  tenPercentPaidDate?: string | null;
+  tokenRecognitionDate?: string | null;
+  bookingRecognitionDate?: string | null;
+  listingDate?: string | null;
+  dateSource?: string | null;
   createdAt?: string;
   designerName?: string | null;
   cancelledByName?: string | null;

@@ -38,11 +38,14 @@ import {
 } from "@/lib/meeting-management-data";
 import {
   drrProgressDisplayLabel,
+  hubMeetingKindQueryCodes,
   hubProgressQueryCodes,
   isDesignRefinementMeetingLabel,
   isMeetingSuccessfulProgress,
   MEETING_PROGRESS_CODES,
   normalizeMeetingProgressCode,
+  resolveMeetingKind,
+  type MeetingKind,
   type MeetingProgress,
 } from "@/lib/meeting-progress";
 import {
@@ -563,6 +566,8 @@ export type MeetingBoardQuery = {
   salesNames?: string[];
   branches?: string[];
   progress?: MeetingProgress[];
+  /** Repeatable Hub filter: PRE10 / DRR. */
+  meetingKinds?: Array<"PRE10" | "DRR">;
   page?: number;
   pageSize?: number;
 };
@@ -788,6 +793,23 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
     !quoteLead && meetingStatus !== "CANCELLED" && progress === "MEETING_ABANDONED";
   const appointmentId = readNumber(row, "appointmentId", "id", "Id");
   const value = quoteAmount > 0 ? quoteAmount : budget;
+  const leadTypeCode = leadTypeCodeOf(readString(row, "leadType", "LeadType", "lead_type"));
+  const resolvedLevel = quoteLead && !meetingLabel ? "—" : meetingLevelLabel(meetingLabel, sourceCode);
+  const meetingKind = quoteLead
+    ? undefined
+    : resolveMeetingKind({
+        meetingKind: readString(row, "meetingKind", "meeting_kind"),
+        meetingLabel,
+        meetingLevel: resolvedLevel,
+        milestoneSubStage: readString(row, "milestoneSubStage", "milestone_sub_stage"),
+      });
+  const groupKeyRaw = readString(row, "groupKey", "group_key");
+  const groupKey =
+    groupKeyRaw ||
+    (leadId != null && meetingKind
+      ? `${(leadTypeCode || "lead").toLowerCase()}|${leadId}|${meetingKind}`
+      : undefined);
+  const historyCountRaw = readNumber(row, "historyCount", "history_count");
   return {
     id: appointmentId ?? leadId ?? index + 1,
     order: index + 1,
@@ -804,8 +826,12 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
     designerEmail: readString(row, "designerEmail", "designer_email"),
     meetingType: typeLabel,
     meetingTypeCode: code,
+    meetingKind,
+    groupKey,
+    historyCount:
+      historyCountRaw != null && historyCountRaw > 0 ? Math.floor(historyCountRaw) : undefined,
     meetingLabel: meetingLabel || (sourceCode === "CRM" && !quoteLead ? "quote_meeting" : ""),
-    meetingLevel: quoteLead && !meetingLabel ? "—" : meetingLevelLabel(meetingLabel, sourceCode),
+    meetingLevel: resolvedLevel,
     whenLabel: when ? formatMeetingWhen(offset, startMin) : "—",
     whenNote: "",
     bucket: bucketFor(status, offset),
@@ -818,8 +844,9 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
       meetingStatus === "CANCELLED"
         ? progressLabel || "Cancelled"
         : drrProgressDisplayLabel({
+            meetingKind,
             meetingLabel,
-            meetingLevel: quoteLead && !meetingLabel ? "—" : meetingLevelLabel(meetingLabel, sourceCode),
+            meetingLevel: resolvedLevel,
             meetingStatus,
             progress,
           }) ||
@@ -837,7 +864,7 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
     appointmentId: quoteLead ? undefined : appointmentId,
     leadId,
     leadType: leadTypeLabel(readString(row, "leadType", "LeadType", "lead_type")),
-    leadTypeCode: leadTypeCodeOf(readString(row, "leadType", "LeadType", "lead_type")),
+    leadTypeCode,
     appointmentSource: sourceRaw ? sourceLabel(sourceCode) : quoteLead ? "—" : "CRM",
     sourceCode,
     salesName,
@@ -934,10 +961,15 @@ export function meetingBoardQueryFromSearchParams(params: URLSearchParams): Meet
   if (designers.length) query.designerNames = designers;
   if (sales.length) query.salesNames = sales;
   if (branches.length) query.branches = branches;
+  const meetingKinds = split(params.get("meetingKinds"))
+    .map((value) => value.trim().toUpperCase())
+    .filter((value): value is "PRE10" | "DRR" => value === "PRE10" || value === "DRR");
   if (progress.length) {
     const hubProgress = hubProgressQueryCodes(progress);
     if (hubProgress.length) query.progress = hubProgress;
   }
+  const kindsForHub = hubMeetingKindQueryCodes(meetingKinds, progress);
+  if (kindsForHub.length) query.meetingKinds = kindsForHub;
   if (params.get("meetingSuccessful") === "1") {
     query.progress = [...new Set([...(query.progress ?? []), "MEETING_SUCCESSFUL" as MeetingProgress])];
   }
@@ -969,6 +1001,7 @@ export async function loadMeetingBoard(query: MeetingBoardQuery = {}): Promise<M
   for (const name of scoped.salesNames ?? []) params.append("salesName", name);
   for (const branch of scoped.branches ?? []) params.append("branch", branch);
   for (const progress of scoped.progress ?? []) params.append("progress", progress);
+  for (const kind of scoped.meetingKinds ?? []) params.append("meetingKind", kind);
   if (scoped.page) params.set("page", String(scoped.page));
   if (scoped.pageSize) params.set("pageSize", String(scoped.pageSize));
   const search = params.toString();
@@ -1021,6 +1054,82 @@ export type MeetingActivity = {
 
 function activityText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+export type MeetingLeadAttemptsPayload = {
+  leadId: number;
+  leadType: string;
+  meetingKind: MeetingKind;
+  groupKey: string;
+  latest: MeetingRecord | null;
+  history: MeetingRecord[];
+  attempts: MeetingRecord[];
+};
+
+/** Latest + older attempts for one lead+kind group (`GET /v1/meetings/lead-attempts`). */
+export async function loadMeetingLeadAttempts(args: {
+  leadId: number;
+  leadType: string;
+  meetingKind: MeetingKind | string;
+}): Promise<MeetingLeadAttemptsPayload> {
+  const params = new URLSearchParams({
+    leadId: String(args.leadId),
+    leadType: args.leadType.trim(),
+    meetingKind: String(args.meetingKind).trim().toUpperCase(),
+  });
+  const res = await fetch(`/api/crm/meeting-management/lead-attempts?${params}`, {
+    cache: "no-store",
+    credentials: "include",
+    headers: getCrmAuthHeaders({ Accept: "application/json" }),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    leadId?: number;
+    leadType?: string;
+    meetingKind?: string;
+    groupKey?: string;
+    latest?: unknown;
+    history?: unknown;
+    attempts?: unknown;
+    error?: string;
+  };
+  if (!res.ok) throw new Error(json.error || "Could not load meeting attempts.");
+  const mapAttempt = (value: unknown, index: number): MeetingRecord | null => {
+    if (!value || typeof value !== "object") return null;
+    try {
+      return mapBoardRow(value as Record<string, unknown>, index, false);
+    } catch {
+      return null;
+    }
+  };
+  const latest = mapAttempt(json.latest, 0);
+  const history = asRecordList(json.history)
+    .map((row, index) => mapAttempt(row, index + 1))
+    .filter((row): row is MeetingRecord => row !== null);
+  const attemptsRaw = asRecordList(json.attempts)
+    .map((row, index) => mapAttempt(row, index))
+    .filter((row): row is MeetingRecord => row !== null);
+  const attempts =
+    attemptsRaw.length > 0
+      ? attemptsRaw
+      : latest
+        ? [latest, ...history]
+        : history;
+  const meetingKind = resolveMeetingKind({
+    meetingKind: json.meetingKind,
+    meetingLabel: latest?.meetingLabel,
+  });
+  return {
+    leadId: Number(json.leadId) || args.leadId,
+    leadType: typeof json.leadType === "string" && json.leadType.trim() ? json.leadType.trim() : args.leadType,
+    meetingKind,
+    groupKey:
+      (typeof json.groupKey === "string" && json.groupKey.trim()) ||
+      latest?.groupKey ||
+      `${args.leadType}|${args.leadId}|${meetingKind}`,
+    latest,
+    history: history.length > 0 ? history : attempts.slice(1),
+    attempts,
+  };
 }
 
 /** Newest-first meeting rows: scheduled, rescheduled, cancelled. */

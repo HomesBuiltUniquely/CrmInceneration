@@ -1,4 +1,6 @@
-import { isMeetingSuccessfulProgress } from "@/lib/meeting-progress";
+import { isMeetingSuccessfulProgress, type MeetingKind } from "@/lib/meeting-progress";
+
+export type { MeetingKind };
 
 export type MeetingStatus =
   | "SCHEDULED"
@@ -72,6 +74,12 @@ export type MeetingRecord = {
   /** Lead type label from the appointment, such as Add Lead. */
   leadType?: string;
   meetingTypeCode?: "SHOWROOM_VISIT" | "VIRTUAL_MEETING" | "SITE_VISIT";
+  /** Hub meeting kind: Pre-10 vs DRR (separate badges / filters / rows). */
+  meetingKind?: MeetingKind;
+  /** Lead + kind grouping key from Hub (`addlead|2636|PRE10`). */
+  groupKey?: string;
+  /** Older attempts under the same groupKey (for “+N history”). */
+  historyCount?: number;
   /** Appointment `meetingLabel` / `designMilestone`, shown as the meeting level. */
   meetingLevel?: string;
   meetingLabel?: string;
@@ -759,6 +767,45 @@ const ACTIVE_MEETING_STATUS = new Set<MeetingStatus>(["SCHEDULED", "IN PROGRESS"
 
 function meetingListKey(row: MeetingRecord): string {
   return `${row.appointmentId ?? row.id}:${row.leadId ?? ""}`;
+}
+
+/** Prefer Hub `groupKey`; otherwise lead + kind so Pre-10 and DRR stay separate. */
+export function meetingGroupKey(row: MeetingRecord): string {
+  const fromHub = row.groupKey?.trim();
+  if (fromHub) return fromHub;
+  const leadType = (row.leadTypeCode || row.leadType || "lead").trim().toLowerCase().replace(/\s+/g, "") || "lead";
+  const leadId = row.leadId != null ? String(row.leadId) : String(row.id);
+  const kind = row.meetingKind || "OTHER";
+  return `${leadType}|${leadId}|${kind}`;
+}
+
+function attemptRecency(row: MeetingRecord): number {
+  return Math.max(row.scheduledAtMs ?? 0, row.appointmentId ?? row.id ?? 0);
+}
+
+/**
+ * One parent card per lead+kind: keep the latest attempt, stash older count on `historyCount`.
+ * Use when no progress filter is active so the board does not spam duplicate names.
+ */
+export function collapseMeetingsByGroupKey(rows: MeetingRecord[]): MeetingRecord[] {
+  const buckets = new Map<string, MeetingRecord[]>();
+  for (const row of rows) {
+    const key = meetingGroupKey(row);
+    const list = buckets.get(key);
+    if (list) list.push(row);
+    else buckets.set(key, [row]);
+  }
+  const collapsed: MeetingRecord[] = [];
+  for (const list of buckets.values()) {
+    list.sort((a, b) => attemptRecency(b) - attemptRecency(a));
+    const latest = list[0]!;
+    collapsed.push({
+      ...latest,
+      groupKey: meetingGroupKey(latest),
+      historyCount: Math.max(latest.historyCount ?? 0, list.length - 1),
+    });
+  }
+  return collapsed;
 }
 
 /** 0 today, 1 tomorrow, 2 later days, 3 past days. */
