@@ -706,8 +706,8 @@ export function detailJsonToLead(detail: Record<string, unknown>, leadType: CrmL
           suppressSyntheticDefault:
             String(st.milestoneStage ?? "").trim().toLowerCase() === "closed" ||
             String(st.legacyStage ?? "").trim().toLowerCase() === "closed" ||
-            isClosedWonPathCategory(st.milestoneStageCategory) ||
-            isClosedWonCustomerSubstage(st.milestoneSubStage),
+            isClosedWonPathCategory(st.milestoneStageCategory ?? "") ||
+            isClosedWonCustomerSubstage(st.milestoneSubStage ?? ""),
         },
       ) || "",
     agentName: pickStr(detail, "agentName", "agent") || "",
