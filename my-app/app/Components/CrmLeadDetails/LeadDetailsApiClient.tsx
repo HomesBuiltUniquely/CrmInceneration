@@ -3637,6 +3637,7 @@ export default function LeadDetailsApiClient({
           : (args.nextCallDateLocal.trim() || lead.followUpDate);
         let meetingDate = lead.meetingDate;
         let meetingUpdateWarning = "";
+        let appointmentScheduleToast = "";
         let designerName = lead.designerName;
         let meetingType = args.meetingAppointment?.meetingType?.trim() ?? lead.meetingType;
         let apptRescheduleCount: number | undefined;
@@ -3692,6 +3693,7 @@ export default function LeadDetailsApiClient({
           }
 
           // Reschedule keeps the same Hub appointment. Other bookings create one.
+          // Hub may also RESCHEDULED_EXISTING on POST when an open Pre-10/DRR still exists.
           let appt: CreateAppointmentResponse;
           const explicitRescheduleId = args.rescheduleAppointmentId;
           if (explicitRescheduleId != null || isMeetingRescheduledSubstage(persistedSubstage)) {
@@ -3708,11 +3710,25 @@ export default function LeadDetailsApiClient({
                 rescheduleReason: args.note?.trim() || undefined,
               });
               apptRescheduleCount = appt?.rescheduleCount;
+              appointmentScheduleToast = "Meeting rescheduled (same meeting)";
             } else {
               appt = await createAppointment(apptBody);
             }
           } else {
             appt = await createAppointment(apptBody);
+          }
+          const scheduleMode = String(appt.scheduleMode ?? "")
+            .trim()
+            .toUpperCase();
+          if (scheduleMode === "RESCHEDULED_EXISTING") {
+            appointmentScheduleToast = "Meeting rescheduled (same meeting)";
+            if (typeof appt.rescheduleCount === "number" && appt.rescheduleCount > 0) {
+              apptRescheduleCount = appt.rescheduleCount;
+            }
+          } else if (scheduleMode === "CREATED") {
+            appointmentScheduleToast = "New meeting scheduled";
+          } else if (!appointmentScheduleToast) {
+            appointmentScheduleToast = "New meeting scheduled";
           }
           if (typeof appt.meetingType === "string" && appt.meetingType.trim()) {
             meetingType = appt.meetingType.trim();
@@ -4010,6 +4026,8 @@ export default function LeadDetailsApiClient({
           else notifyError(toast.message);
         } else if (meetingUpdateWarning) {
           notifyInfo(meetingUpdateWarning, 6000);
+        } else if (appointmentScheduleToast) {
+          notifySuccess(appointmentScheduleToast);
         } else {
           notifySuccess("Saved");
         }

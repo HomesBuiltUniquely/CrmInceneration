@@ -5,9 +5,16 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { CRM_ROLE_STORAGE_KEY, normalizeRole } from "@/lib/auth/api";
 import {
   loadMeetingActivityHistory,
+  loadMeetingLeadAttempts,
   type MeetingActivity,
   type MeetingActivityAction,
 } from "@/lib/meeting-management-api";
+import { indiaWallUtcMs, type MeetingRecord } from "@/lib/meeting-management-data";
+import {
+  isMeetingSuccessfulProgress,
+  resolveMeetingKind,
+  type MeetingKind,
+} from "@/lib/meeting-progress";
 import { canViewDesignerMeetingFeedbackHistory } from "@/lib/roleUtils";
 import { EASE } from "./motion";
 
@@ -39,12 +46,122 @@ const TAG: Record<string, HistoryTone> = {
   SCHEDULED: { label: "Meeting scheduled", className: "bg-[#E3F3EA] text-[#0B6B45]", icon: "tick" },
   RESCHEDULED: { label: "Meeting rescheduled", className: "bg-[#FFF1D6] text-[#8A5300]", icon: "refresh" },
   CANCELLED: { label: "Meeting cancelled", className: "bg-[#FDECEC] text-[#9B1C1C]", icon: "cancel" },
+  MEETING_ABANDONED: {
+    label: "Meeting Never Happened",
+    className: "bg-[#FEF3F2] text-[#B42318]",
+    icon: "cancel",
+  },
+  MEETING_SUCCESSFUL: {
+    label: "Meeting Successful",
+    className: "bg-[#ECFDF5] text-[#047857]",
+    icon: "tick",
+  },
+  MEETING_SUCCESSFUL_QUOTE_PENDING: {
+    label: "Meeting Successful · Quote pending",
+    className: "bg-[#ECFDF5] text-[#047857]",
+    icon: "tick",
+  },
+  IN_PROGRESS: { label: "In Progress", className: "bg-[#FEF3C7] text-[#92400E]", icon: "refresh" },
   FEEDBACK: { label: "Designer feedback", className: "bg-[#EEF2FF] text-[#3730A3]", icon: "note" },
   MEETING_FEEDBACK_DESIGNER: { label: "Designer feedback", className: "bg-[#EEF2FF] text-[#3730A3]", icon: "note" },
   QUOTE_GENERATED: { label: "Quote generated", className: "bg-[#E6EDFF] text-[#1B3FA8]", icon: "quote" },
   QUOTE_SENT: { label: "Quote sent", className: "bg-[#E3F3EA] text-[#0B6B45]", icon: "sent" },
   QUOTE_FOLLOW: { label: "Quote follow-up", className: "bg-[#FFF1D6] text-[#8A5300]", icon: "refresh" },
 };
+
+export type MeetingHistoryContext = {
+  meetingKind?: MeetingKind | string | null;
+  meetingLabel?: string | null;
+  meetingLevel?: string | null;
+  milestoneSubStage?: string | null;
+};
+
+function attemptMeetingAt(row: MeetingRecord): string {
+  if (row.date) {
+    try {
+      return new Date(indiaWallUtcMs(row.date, row.startMin)).toISOString();
+    } catch {
+      /* fall through */
+    }
+  }
+  return row.scheduledAt?.trim() || "";
+}
+
+/** Map lead-attempts rows into Activity timeline cards (Never Happen → new Scheduled, etc.). */
+function activitiesFromAttempts(attempts: MeetingRecord[]): MeetingActivity[] {
+  return attempts.map((row, index) => {
+    const meetingAt = attemptMeetingAt(row);
+    const performedAt = row.scheduledAt?.trim() || meetingAt;
+    const cancelled = row.meetingStatus === "CANCELLED";
+    const progress = cancelled ? "CANCELLED" : row.progress;
+    let action = "SCHEDULED";
+    let actionLabel = row.progressLabel?.trim() || "Meeting scheduled";
+    if (cancelled) {
+      action = "CANCELLED";
+      actionLabel = row.progressLabel?.trim() || "Meeting cancelled";
+    } else if (progress === "MEETING_ABANDONED") {
+      action = "MEETING_ABANDONED";
+      actionLabel = row.progressLabel?.trim() || "Meeting Never Happened";
+    } else if (isMeetingSuccessfulProgress(progress)) {
+      action = progress || "MEETING_SUCCESSFUL";
+      actionLabel = row.progressLabel?.trim() || "Meeting Successful";
+    } else if (progress === "IN_PROGRESS") {
+      action = "IN_PROGRESS";
+      actionLabel = row.progressLabel?.trim() || "In Progress";
+    } else if (row.meetingStatus === "RESCHEDULED") {
+      action = "RESCHEDULED";
+      actionLabel = row.progressLabel?.trim() || "Meeting rescheduled";
+    }
+    const kind = resolveMeetingKind({
+      meetingKind: row.meetingKind,
+      meetingLabel: row.meetingLabel,
+      meetingLevel: row.meetingLevel,
+      milestoneSubStage: row.milestoneSubStage,
+    });
+    const appointmentId = row.appointmentId ?? row.id;
+    return {
+      activityId: -(appointmentId || index + 1),
+      action,
+      actionLabel,
+      performedBy: row.salesName || row.scheduledBy || "System",
+      performedByName: row.salesName || "Meeting attempt",
+      performedAt,
+      meetingAt,
+      previousMeetingAt: "",
+      designerName: row.assignee === "Unassigned" ? "" : row.assignee || "",
+      previousDesignerName: "",
+      meetingType: row.meetingType || "",
+      customerName: row.customer || "",
+      details: `${kind} · appointment ${appointmentId}`,
+    } satisfies MeetingActivity;
+  });
+}
+
+function activityDedupeKey(row: MeetingActivity): string {
+  const day = (row.meetingAt || row.performedAt || "").slice(0, 10);
+  return `${actionKey(row.action)}|${day}|${row.designerName}|${row.details}`;
+}
+
+function mergeAttemptActivities(
+  apiRows: MeetingActivity[],
+  attemptRows: MeetingActivity[],
+): MeetingActivity[] {
+  const seen = new Set(apiRows.map(activityDedupeKey));
+  const extras = attemptRows.filter((row) => {
+    const key = activityDedupeKey(row);
+    // Also match without synthetic details so Hub activity + attempt outcome don't double.
+    const loose = `${actionKey(row.action)}|${(row.meetingAt || row.performedAt || "").slice(0, 10)}|${row.designerName}|`;
+    if (seen.has(key)) return false;
+    for (const existing of seen) {
+      if (existing.startsWith(loose) || existing === `${actionKey(row.action)}|${(row.meetingAt || "").slice(0, 10)}|${row.designerName}|`) {
+        return false;
+      }
+    }
+    seen.add(key);
+    return true;
+  });
+  return [...apiRows, ...extras].sort(byNewest);
+}
 
 export type HistoryFilter = "meeting" | "quote";
 
@@ -126,11 +243,22 @@ function initialOf(name: string): string {
   return letter || "—";
 }
 
-export function useMeetingActivityHistory(leadId?: number, leadType?: string, refreshKey = 0) {
+export function useMeetingActivityHistory(
+  leadId?: number,
+  leadType?: string,
+  refreshKey = 0,
+  meeting?: MeetingHistoryContext,
+) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [activities, setActivities] = useState<MeetingActivity[]>([]);
   const ready = leadId != null && leadId > 0 && Boolean(leadType?.trim());
+  const meetingKindKey = resolveMeetingKind({
+    meetingKind: meeting?.meetingKind,
+    meetingLabel: meeting?.meetingLabel,
+    meetingLevel: meeting?.meetingLevel,
+    milestoneSubStage: meeting?.milestoneSubStage,
+  });
 
   useEffect(() => {
     if (!ready || leadId == null || !leadType?.trim()) {
@@ -142,9 +270,28 @@ export function useMeetingActivityHistory(leadId?: number, leadType?: string, re
     let cancelled = false;
     setLoading(true);
     setError("");
-    void loadMeetingActivityHistory(leadId, leadType.trim())
-      .then((rows) => {
-        if (!cancelled) setActivities(filterActivitiesForRole([...rows].sort(byNewest)));
+    const leadTypeValue = leadType.trim();
+    void Promise.all([
+      loadMeetingActivityHistory(leadId, leadTypeValue),
+      loadMeetingLeadAttempts({
+        leadId,
+        leadType: leadTypeValue,
+        meetingKind: meetingKindKey,
+      }).catch(() => null),
+    ])
+      .then(([apiRows, attemptsPayload]) => {
+        if (cancelled) return;
+        const fromApi = filterActivitiesForRole([...apiRows].sort(byNewest));
+        const attemptRows = attemptsPayload
+          ? activitiesFromAttempts(
+              attemptsPayload.attempts.length > 0
+                ? attemptsPayload.attempts
+                : attemptsPayload.latest
+                  ? [attemptsPayload.latest, ...attemptsPayload.history]
+                  : attemptsPayload.history,
+            )
+          : [];
+        setActivities(mergeAttemptActivities(fromApi, attemptRows));
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -158,7 +305,7 @@ export function useMeetingActivityHistory(leadId?: number, leadType?: string, re
     return () => {
       cancelled = true;
     };
-  }, [leadId, leadType, ready, refreshKey]);
+  }, [leadId, leadType, ready, refreshKey, meetingKindKey]);
 
   return { ready, loading, error, activities };
 }

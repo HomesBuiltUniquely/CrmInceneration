@@ -15,7 +15,9 @@ import {
   isMeetingQuotePendingProgress,
   isMeetingSuccessfulProgress,
   isQuoteSentSuccessfulProgress,
+  meetingKindBadgeLabel,
   meetingProgressTone,
+  resolveMeetingKind,
 } from "@/lib/meeting-progress";
 import {
   emptyQuoteTimeline,
@@ -117,6 +119,25 @@ function Header({ row, onClose }: { row: MeetingRecord; onClose: () => void }) {
           <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide ${STATUS_TONE[status]}`}>
             {statusLabel.toUpperCase()}
           </span>
+          {(() => {
+            const kind = resolveMeetingKind({
+              meetingKind: row.meetingKind,
+              meetingLabel: row.meetingLabel,
+              meetingLevel: row.meetingLevel,
+              milestoneSubStage: row.milestoneSubStage,
+            });
+            const label = meetingKindBadgeLabel(kind);
+            if (!label || (kind !== "PRE10" && kind !== "DRR")) return null;
+            return (
+              <span
+                className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide ${
+                  kind === "DRR" ? "bg-[#EEF2FF] text-[#3730A3]" : "bg-[#ECFDF5] text-[#047857]"
+                }`}
+              >
+                {label}
+              </span>
+            );
+          })()}
           {row.branch ? (
             <span className="inline-flex items-center rounded-full bg-[#FDECEC] px-2.5 py-1 text-[11px] font-bold tracking-wide text-[#9B1C1C]">
               EC · {ecName(row.branch)}
@@ -144,7 +165,12 @@ function DetailsBody({ row }: { row: MeetingRecord }) {
   const [filter, setFilter] = useState<HistoryFilter>("meeting");
   const [canViewFeedback, setCanViewFeedback] = useState(false);
   const [canViewQuoteOpenCount, setCanViewQuoteOpenCount] = useState(false);
-  const history = useMeetingActivityHistory(row.leadId, row.leadTypeCode);
+  const history = useMeetingActivityHistory(row.leadId, row.leadTypeCode, 0, {
+    meetingKind: row.meetingKind,
+    meetingLabel: row.meetingLabel,
+    meetingLevel: row.meetingLevel,
+    milestoneSubStage: row.milestoneSubStage,
+  });
 
   useEffect(() => {
     setHistoryOpen(false);
