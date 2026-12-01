@@ -861,6 +861,8 @@ export function mapApiLeadToRow(
         {
           isReinquiry: hasReinquiry(lead),
           updatedRaw: readLeadUpdatedAtRaw(lead),
+          // Closed Token/Booking Done: never invent Due Date from updatedAt (+2h).
+          suppressSyntheticDefault: crmLeadTopLevelStage(lead) === "Closed",
         },
       ),
     ),

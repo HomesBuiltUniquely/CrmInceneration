@@ -59,6 +59,12 @@ export type PaymentHistoryResponse = {
   assignee?: string | null;
   designerName?: string | null;
   bookingDate?: string | null;
+  tokenTakenDate?: string | null;
+  tokenPaidDate?: string | null;
+  tokenRecognitionDate?: string | null;
+  bookingDoneDate?: string | null;
+  tenPercentPaidDate?: string | null;
+  bookingRecognitionDate?: string | null;
   createdAt?: string | null;
   submittedAt?: string | null;
   submittedByName?: string | null;
@@ -143,6 +149,12 @@ export function buildFallbackPaymentHistory(deal: DealRow): PaymentHistoryRespon
     assign: deal.assign === "—" ? null : deal.assign,
     designerName: deal.designerName === "—" ? null : deal.designerName,
     bookingDate: deal.bookingDate ?? null,
+    tokenTakenDate: deal.tokenTakenDate ?? null,
+    tokenPaidDate: deal.tokenPaidDate ?? null,
+    tokenRecognitionDate: deal.tokenRecognitionDate ?? null,
+    bookingDoneDate: deal.bookingDoneDate ?? null,
+    tenPercentPaidDate: deal.tenPercentPaidDate ?? null,
+    bookingRecognitionDate: deal.bookingRecognitionDate ?? null,
     createdAt: deal.createdAt ?? null,
     submittedAt: deal.submittedAt,
     quoteId: deal.quoteId ?? null,
@@ -177,6 +189,14 @@ export async function fetchPaymentHistory(deal: DealRow): Promise<PaymentHistory
   return {
     ...parsed,
     history: Array.isArray(parsed.history) ? parsed.history : [],
+    // Prefer Hub payment-history dates; fall back to deal list/detail fields.
+    tokenTakenDate: parsed.tokenTakenDate ?? deal.tokenTakenDate ?? null,
+    tokenPaidDate: parsed.tokenPaidDate ?? deal.tokenPaidDate ?? null,
+    tokenRecognitionDate: parsed.tokenRecognitionDate ?? deal.tokenRecognitionDate ?? null,
+    bookingDoneDate: parsed.bookingDoneDate ?? deal.bookingDoneDate ?? null,
+    tenPercentPaidDate: parsed.tenPercentPaidDate ?? deal.tenPercentPaidDate ?? null,
+    bookingRecognitionDate:
+      parsed.bookingRecognitionDate ?? deal.bookingRecognitionDate ?? null,
   };
 }
 

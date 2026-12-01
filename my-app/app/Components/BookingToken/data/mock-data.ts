@@ -11,13 +11,13 @@ export const KPI_CARDS: KpiCard[] = [
     barWidth: 78,
   },
   {
-    id: "rate",
-    label: "Booking Value",
-    value: "64.8%",
-    trend: "+3.1%",
+    id: "token-value",
+    label: "Token Value",
+    value: "$1.64M",
+    trend: "18 tokens",
     trendUp: true,
     barTone: "green",
-    barWidth: 65,
+    barWidth: 34,
   },
   {
     id: "pending",
@@ -30,13 +30,13 @@ export const KPI_CARDS: KpiCard[] = [
     barWidth: 42,
   },
   {
-    id: "deposits",
-    label: "Pre-Booking Deposits",
-    value: "$142.5K",
-    trend: "+5.2%",
+    id: "gross",
+    label: "Gross Booking Value",
+    value: "$6.46M",
+    trend: "100 deals",
     trendUp: true,
     barTone: "green",
-    barWidth: 55,
+    barWidth: 100,
   },
 ];
 

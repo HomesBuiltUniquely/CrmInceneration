@@ -14,12 +14,19 @@ import {
   readFollowUpDateRaw,
   readLeadCreatedAtRaw,
 } from "@/lib/lead-follow-up-insights";
-import { asCrmLeadType, readLeadUpdatedAtRaw, type ApiLead, type CrmLeadType } from "@/lib/leads-filter";
+import {
+  asCrmLeadType,
+  crmLeadTopLevelStage,
+  readLeadUpdatedAtRaw,
+  type ApiLead,
+  type CrmLeadType,
+} from "@/lib/leads-filter";
 import { isCrmLeadReinquiry } from "@/lib/lead-source-utils";
 
 const persistedKeys = new Set<string>();
 
 function isApiLeadFollowUpAutoPersistSkipped(lead: ApiLead): boolean {
+  if (crmLeadTopLevelStage(lead) === "Closed") return true;
   const st = lead.stage;
   const category = String(
     st?.milestoneStageCategory ?? lead.presalesMilestoneCategory ?? "",

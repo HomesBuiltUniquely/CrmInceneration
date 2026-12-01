@@ -94,6 +94,10 @@ import {
 } from "@/lib/appointment-client";
 import { isDesignerEmailMissingError } from "@/lib/designer-meeting-email";
 import { isCrmLeadType } from "@/lib/crm-lead-endpoints";
+import {
+  CompleteTaskAttachmentUploadError,
+  saveNoteAndCompleteTaskAttachments,
+} from "@/lib/complete-task-attachments";
 import { crmLeadTypeToApiLabel } from "@/lib/crm-lead-type-label";
 import { validateDiscoveryToConnectionTransition } from "@/lib/discovery-to-connection-validation";
 import {
@@ -3331,8 +3335,17 @@ export default function LeadDetailsApiClient({
         assignedTo: assignedDisplay || undefined,
       }).catch(() => undefined);
 
-      if (args.note.trim()) {
-        await postManualActivity(lt, leadId, "NOTE", args.note.trim());
+      try {
+        await saveNoteAndCompleteTaskAttachments(lt, leadId, {
+          note: args.note,
+          files: args.attachmentFiles,
+        });
+      } catch (e) {
+        if (e instanceof CompleteTaskAttachmentUploadError) {
+          notifyError(e.message);
+        } else {
+          throw e;
+        }
       }
       await load();
       void refreshActivities();
@@ -3474,7 +3487,10 @@ export default function LeadDetailsApiClient({
         lt,
       );
       const toast = resolveRenovationAssignToast({
-        renovationAssigned: Boolean(refreshed.stageBlock?.renovationAssigned),
+        renovationAssigned: Boolean(
+          refreshed.stageBlock?.hubRenovationAssigned ??
+            refreshed.stageBlock?.renovationAssigned,
+        ),
         assignee: refreshed.assignee,
         renovationSalesExecutive: refreshed.stageBlock?.renovationSalesExecutive,
         renovationSalesManager: refreshed.stageBlock?.renovationSalesManager,
@@ -3486,7 +3502,22 @@ export default function LeadDetailsApiClient({
         leadTypes: [lt],
         reason: "presales-milestone",
       });
-      void postManualActivity(lt, leadId, "NOTE", args.note).catch(() => undefined);
+      try {
+        await saveNoteAndCompleteTaskAttachments(lt, leadId, {
+          note: args.note,
+          files: args.attachmentFiles,
+          feedbackLabel: args.feedback,
+          presalesMilestoneStage: args.presalesMilestoneStage,
+          presalesMilestoneCategory: persistedCategory,
+          presalesMilestoneSubStage: persistedSubStage,
+        });
+      } catch (e) {
+        if (e instanceof CompleteTaskAttachmentUploadError) {
+          notifyError(e.message);
+        } else {
+          throw e;
+        }
+      }
       void refreshActivities();
       return;
     }
@@ -3501,7 +3532,22 @@ export default function LeadDetailsApiClient({
       lostReason: mapped.lostReason || args.lostReason?.trim() || prev.lostReason,
     }));
 
-    void postManualActivity(lt, leadId, "NOTE", args.note).catch(() => undefined);
+    try {
+      await saveNoteAndCompleteTaskAttachments(lt, leadId, {
+        note: args.note,
+        files: args.attachmentFiles,
+        feedbackLabel: args.feedback,
+        presalesMilestoneStage: args.presalesMilestoneStage,
+        presalesMilestoneCategory: persistedCategory,
+        presalesMilestoneSubStage: persistedSubStage,
+      });
+    } catch (e) {
+      if (e instanceof CompleteTaskAttachmentUploadError) {
+        notifyError(e.message);
+      } else {
+        throw e;
+      }
+    }
     void refreshActivities();
   };
 
@@ -3921,7 +3967,14 @@ export default function LeadDetailsApiClient({
             salesManagerName: leadForSave.salesManagerName || prev.salesManagerName,
             meetingType: leadForSave.meetingType || mapped.meetingType || prev.meetingType,
             designerName: leadForSave.designerName || mapped.designerName,
-            stageBlock: nextStage,
+            // Keep Hub renovation assign fields — don't wipe with local nextStage.
+            stageBlock: {
+              ...nextStage,
+              renovationAssigned: mapped.stageBlock?.renovationAssigned,
+              hubRenovationAssigned: mapped.stageBlock?.hubRenovationAssigned,
+              renovationSalesExecutive: mapped.stageBlock?.renovationSalesExecutive,
+              renovationSalesManager: mapped.stageBlock?.renovationSalesManager,
+            },
             quoteLink: stickyQuote || prev.quoteLink || "",
           });
           return mergedLead;
@@ -3944,7 +3997,10 @@ export default function LeadDetailsApiClient({
             /* ignore activity fetch */
           }
           const toast = resolveRenovationAssignToast({
-            renovationAssigned: Boolean(mapped.stageBlock?.renovationAssigned),
+            renovationAssigned: Boolean(
+              mapped.stageBlock?.hubRenovationAssigned ??
+                mapped.stageBlock?.renovationAssigned,
+            ),
             assignee: mapped.assignee,
             renovationSalesExecutive: mapped.stageBlock?.renovationSalesExecutive,
             renovationSalesManager: mapped.stageBlock?.renovationSalesManager,
@@ -3971,12 +4027,20 @@ export default function LeadDetailsApiClient({
           updated.milestoneStage,
           updated.milestoneSubStage,
         ]);
-        const trimmedNote = args.note.trim();
-        if (trimmedNote) {
-          try {
-            await postManualActivity(lt, leadId, "NOTE", trimmedNote);
-          } catch {
-            /* keep save success even if note activity fails */
+        try {
+          await saveNoteAndCompleteTaskAttachments(lt, leadId, {
+            note: args.note,
+            files: args.attachmentFiles,
+            feedbackLabel: args.feedback,
+            milestoneStage: args.milestoneStage,
+            milestoneStageCategory: args.milestoneStageCategory,
+            milestoneSubStage: args.feedback,
+          });
+        } catch (e) {
+          if (e instanceof CompleteTaskAttachmentUploadError) {
+            notifyError(e.message);
+          } else if (e instanceof Error && args.note.trim()) {
+            notifyError(e.message);
           }
         }
         await refreshActivities();

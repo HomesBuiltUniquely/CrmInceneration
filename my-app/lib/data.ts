@@ -18,6 +18,14 @@ export type ActivityType =
   /** Easebuzz / payment link + settlement events (`BOOKING_PAYMENT_*`). */
   | "payment";
 
+export type CompleteTaskActivityAttachment = {
+  id: number;
+  originalFilename: string;
+  sizeBytes?: number;
+  contentType?: string;
+  contentHref?: string;
+};
+
 export interface ActivityItem {
   id: string;
   type: ActivityType;
@@ -28,6 +36,7 @@ export interface ActivityItem {
   description: string;
   by: string;
   note?: string;
+  completeTaskAttachments?: CompleteTaskActivityAttachment[];
   change?: {
     old: string;
     new: string;
@@ -43,7 +52,10 @@ export type LeadStageBlock = {
   presalesMilestoneSubStage?: string | null;
   stage?: string | null;
   substage?: { substage?: string | null } | null;
+  /** UI lock: false on Fresh Lead/Data even if Hub still has assigned=true. */
   renovationAssigned?: boolean;
+  /** Hub `renovationAssigned` as returned (ignores Fresh unlock). */
+  hubRenovationAssigned?: boolean;
   renovationSalesManager?: string | null;
   renovationSalesExecutive?: string | null;
 };
