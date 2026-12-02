@@ -2393,10 +2393,11 @@ function readSegmentCount(
  * Hub alternate shape:
  *   card.new.numerator / card.old.denominator
  *   card.new.value / card.old.value
+ *   card.new.scheduled / card.new.successful (Lead → Meeting Pre-10)
  */
 function readNestedFaceCount(
   card: Record<string, unknown>,
-  field: "numerator" | "denominator" | "value",
+  field: "numerator" | "denominator" | "value" | "scheduled" | "successful",
   face: "new" | "old",
 ): number | null {
   const faceObj =
