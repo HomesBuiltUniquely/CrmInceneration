@@ -6,9 +6,12 @@ import {
   bookingDateFilterSummary,
   DEFAULT_BOOKING_DATE_FILTER,
   isBookingDateFilterActive,
+  normalizeBookingDateMode,
   type BookingDateFilterState,
+  type BookingDateMode,
   type BookingDatePresetId,
 } from "@/lib/booking-token-date-filter";
+import BookingTokenDateModeToggle from "./BookingTokenDateModeToggle";
 
 type Props = {
   value: BookingDateFilterState;
@@ -55,18 +58,29 @@ export default function BookingTokenDateFilterPanel({ value, onChange }: Props) 
   };
 
   const apply = () => {
+    const dateMode = normalizeBookingDateMode(draft.dateMode);
     if (draft.preset === "custom" && !draft.customFrom.trim() && !draft.customTo.trim()) {
-      onChange(DEFAULT_BOOKING_DATE_FILTER);
+      onChange({ ...DEFAULT_BOOKING_DATE_FILTER, dateMode });
     } else {
-      onChange(draft);
+      onChange({ ...draft, dateMode });
     }
     setOpen(false);
   };
 
   const clear = () => {
-    onChange(DEFAULT_BOOKING_DATE_FILTER);
-    setDraft(DEFAULT_BOOKING_DATE_FILTER);
+    onChange({
+      ...DEFAULT_BOOKING_DATE_FILTER,
+      dateMode: normalizeBookingDateMode(value.dateMode),
+    });
+    setDraft({
+      ...DEFAULT_BOOKING_DATE_FILTER,
+      dateMode: normalizeBookingDateMode(value.dateMode),
+    });
     setOpen(false);
+  };
+
+  const setDateMode = (dateMode: BookingDateMode) => {
+    setDraft((prev) => ({ ...prev, dateMode }));
   };
 
   return (
@@ -98,12 +112,20 @@ export default function BookingTokenDateFilterPanel({ value, onChange }: Props) 
           className="absolute right-0 z-50 mt-2 w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-[var(--bt-border)] bg-white shadow-xl"
         >
           <div className="border-b border-[var(--bt-border)] bg-slate-50/80 px-4 py-3">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-[var(--bt-muted)]">
-              Handoff date
-            </p>
-            <p className="mt-0.5 text-[12px] text-[var(--bt-text)]">
-              Show deals by Booking Done / handoff date
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-[var(--bt-muted)]">
+                  Date range
+                </p>
+                <p className="mt-0.5 text-[12px] text-[var(--bt-text)]">
+                  Preset or custom window
+                </p>
+              </div>
+              <BookingTokenDateModeToggle
+                value={draft.dateMode}
+                onChange={setDateMode}
+              />
+            </div>
           </div>
 
           <div className="p-3">
