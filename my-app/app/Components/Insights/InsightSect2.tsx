@@ -8,6 +8,7 @@ import {
   progressWidthPercent,
   type ConversionCard,
   type InsightsDashboard,
+  type LeadToMeetingCard,
   type PerformanceCards,
   type TotalLeadsCard,
 } from "@/lib/crm-insights-api";
@@ -33,7 +34,7 @@ type Props = {
   dashboardLoading?: boolean;
   /** Prefer Hub performanceCards for this strip (totalLeads + new/old). */
   performanceCards?: PerformanceCards | null;
-  leadToMeeting?: (ConversionCard & { leadCount?: number; meetingCount?: number }) | null;
+  leadToMeeting?: LeadToMeetingCard | null;
   meetingToBooking?:
     | (ConversionCard & { meetingCount?: number; bookingCount?: number })
     | null;
@@ -199,15 +200,18 @@ function FlipStatCard({
   face,
   flipKey,
   flipEnabled,
+  showFlipControl,
   onFlip,
 }: {
   model: FlipCardModel;
   face: Face;
   flipKey: number;
   flipEnabled: boolean;
+  /** Flip icon + click only on Conversion %; still flips every card. */
+  showFlipControl: boolean;
   onFlip: () => void;
 }) {
-  const interactive = flipEnabled;
+  const interactive = flipEnabled && showFlipControl;
   return (
     <div className="h-full min-h-[176px] w-full [perspective:1400px]">
       <article
@@ -233,8 +237,8 @@ function FlipStatCard({
         style={{ transformStyle: "preserve-3d" } as CSSProperties}
         aria-label={
           interactive
-            ? `${model.label}: ${face === "total" ? "Total" : "New"} face. Click to flip.`
-            : `${model.label}: Total (all-time)`
+            ? `${model.label}: ${face === "total" ? "Total" : "New"} face. Click to flip all cards.`
+            : `${model.label}: ${face === "total" ? "Total" : "New"} face`
         }
       >
         <div className="flex min-h-[2.5rem] items-start justify-between gap-2">
@@ -341,11 +345,28 @@ export default function InsightSect2({
     const funnel = counts?.funnel;
 
     // TOTAL count lines — Hub countDetail / funnel labels only (no invented math).
-    const l2mCountLine = hubCountLine(
-      l2m?.countDetail,
-      funnel?.leadToMeetingLabel,
-      l2m?.countLabel,
+    // Lead→Meeting face shows Successful only (total / new / old) — no scheduled / leads line.
+    const l2mSuccessfulTotal = asCount(
+      l2m?.successfulCount,
+      l2m?.successfulTotal,
+      l2m?.numerator,
+      funnel?.successful,
+      counts?.successful,
     );
+    const l2mSuccessfulNew = asCount(
+      l2m?.successfulNew,
+      l2m?.numeratorNew,
+      counts?.successfulNew,
+      funnel?.successfulNew,
+    );
+    const l2mSuccessfulOld = asCount(
+      l2m?.successfulOld,
+      l2m?.numeratorOld,
+      counts?.successfulOld,
+      funnel?.successfulOld,
+    );
+    // Always build from successful counts — ignore Hub prose that still says meetings/leads/scheduled.
+    const l2mSuccessfulOnlyLine = `${formatInsightsCount(l2mSuccessfulTotal)} successful · ${formatInsightsCount(l2mSuccessfulNew)} new · ${formatInsightsCount(l2mSuccessfulOld)} old`;
     const m2bCountLine = hubCountLine(
       m2b?.countDetail,
       funnel?.meetingToBookingLabel,
@@ -361,11 +382,7 @@ export default function InsightSect2({
       funnel?.meetingToClosedLabel,
     );
 
-    const l2mCompact =
-      l2m?.countLabel?.trim() ||
-      (funnel
-        ? `${formatInsightsCount(funnel.meetings)} / ${formatInsightsCount(funnel.leads)}`
-        : null);
+    const l2mCompact = `${formatInsightsCount(l2mSuccessfulTotal)} successful`;
     const m2bCompact =
       m2b?.countLabel?.trim() ||
       (funnel
@@ -400,12 +417,30 @@ export default function InsightSect2({
     const build = (mode: Face): FlipCardModel[] => {
       const isTotal = mode === "total";
 
-      const l2mNumNew = asCount(l2m?.numeratorNew, counts?.meetingsNew);
-      const l2mDenNew = asCount(l2m?.denominatorNew, counts?.leadsNew);
+      const l2mNumNew = asCount(
+        l2m?.successfulNew,
+        l2m?.numeratorNew,
+        counts?.successfulNew,
+        funnel?.successfulNew,
+        l2mSuccessfulNew,
+      );
+      const l2mDenNew = asCount(
+        l2m?.scheduledNew,
+        l2m?.denominatorNew,
+        counts?.scheduledNew,
+        funnel?.scheduledNew,
+        counts?.meetingsNew,
+      );
+      // New-face % still uses Hub successful÷scheduled math; label shows successful only.
       const l2mNewPct = facePercent(l2mNumNew, l2mDenNew);
 
       const m2bNumNew = asCount(m2b?.numeratorNew, counts?.bookingsNew);
-      const m2bDenNew = asCount(m2b?.denominatorNew, counts?.meetingsNew);
+      const m2bDenNew = asCount(
+        m2b?.denominatorNew,
+        counts?.scheduledNew,
+        counts?.meetingsNew,
+        funnel?.scheduledNew,
+      );
       const m2bNewPct = facePercent(m2bNumNew, m2bDenNew);
 
       const convNumNew = asCount(conv?.numeratorNew, counts?.closedWonNew);
@@ -446,14 +481,12 @@ export default function InsightSect2({
           loading,
           faceDisplay: formatInsightsPercent(isTotal ? l2mTotalPct : l2mNewPct),
           faceCountLabel: isTotal
-            ? l2mCountLine
-            : `${formatInsightsCount(l2mNumNew)} meetings · ${formatInsightsCount(l2mDenNew)} leads`,
+            ? l2mSuccessfulOnlyLine
+            : `${formatInsightsCount(l2mNumNew)} successful`,
           faceCountExtra: null,
           detailStrip: isTotal
             ? null
-            : `Total ${formatInsightsPercent(l2mTotalPct)}${
-                l2mCompact ? ` · ${l2mCompact}` : ""
-              }`,
+            : `Total ${formatInsightsPercent(l2mTotalPct)} · ${l2mCompact}`,
           faceBarWidth: progressWidthPercent(
             (isTotal ? l2mTotalPct : l2mNewPct) / 100,
           ),
@@ -553,6 +586,7 @@ export default function InsightSect2({
               face={activeFace}
               flipKey={flipKey}
               flipEnabled={flipEnabled}
+              showFlipControl={key === "conversionPercent"}
               onFlip={flipAll}
             />
           );

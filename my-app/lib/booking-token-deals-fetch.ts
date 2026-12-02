@@ -2,6 +2,8 @@ import type { BookingTokenTab, DealRow } from "@/app/Components/BookingToken/typ
 import { fetchBookingTokenDeals, type BookingTokenDeal } from "@/lib/booking-done-api";
 import {
   bookingDateFilterApiParams,
+  dealInstantForDateMode,
+  normalizeBookingDateMode,
   resolveBookingDateRange,
   type BookingDateFilterState,
 } from "@/lib/booking-token-date-filter";
@@ -101,10 +103,26 @@ export function filterApiDealsByDate(
   const toMs = range.submittedTo
     ? new Date(range.submittedTo).getTime()
     : Number.POSITIVE_INFINITY;
+  const mode = normalizeBookingDateMode(filter.dateMode);
 
   return deals.filter((deal) => {
-    const t = new Date(deal.submittedAt).getTime();
-    return !Number.isNaN(t) && t >= fromMs && t <= toMs;
+    const t = dealInstantForDateMode(
+      {
+        createdAt: deal.createdAt,
+        submittedAt: deal.submittedAt,
+        bookingDate: deal.bookingDate,
+        tokenRecognitionDate: deal.tokenRecognitionDate,
+        bookingRecognitionDate: deal.bookingRecognitionDate,
+        bookingDoneDate: deal.bookingDoneDate,
+        tokenTakenDate: deal.tokenTakenDate,
+        tokenPaidDate: deal.tokenPaidDate,
+        tenPercentPaidDate: deal.tenPercentPaidDate,
+      },
+      mode,
+    );
+    // Hub excludes null createdAt when punch + window; mirror that on FE safety filter.
+    if (t == null) return false;
+    return t >= fromMs && t <= toMs;
   });
 }
 

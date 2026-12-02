@@ -516,9 +516,11 @@ export async function fetchBookingTokenDeals(opts?: {
   listingType?: "token" | "booking" | "cancel";
   /** Preset: previous_month | 3m | 6m | 1y */
   dateRange?: string;
-  /** ISO instant — filter by handoff / createdAt (inclusive); custom range wins over dateRange */
+  /** ISO instant — filter by selected dateMode window (inclusive); custom range wins over dateRange */
   submittedFrom?: string;
   submittedTo?: string;
+  /** recognition (booking date) | punch (createdAt). Default Hub = recognition. */
+  dateMode?: "recognition" | "punch";
   submittedByRole?: string;
   assignee?: string;
   /** Manager + all SEs under them (active and inactive). Hub expands — do not FE-expand. */
@@ -542,6 +544,9 @@ export async function fetchBookingTokenDeals(opts?: {
   }
   if (opts?.submittedTo) {
     params.set("submittedTo", opts.submittedTo);
+  }
+  if (opts?.dateMode) {
+    params.set("dateMode", opts.dateMode);
   }
   if (opts?.submittedByRole) {
     params.set("submittedByRole", opts.submittedByRole);

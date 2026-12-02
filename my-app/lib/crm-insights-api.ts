@@ -334,14 +334,14 @@ export type ConversionCard = {
   trend: InsightsTrend;
   status: InsightsCardStatus;
   tone: InsightsTone;
-  /** Hub formula numerator (meetings / bookings / closed) — total. */
+  /** Hub formula numerator (successful / bookings / closed) — total. */
   numerator?: number;
-  /** Hub formula denominator (leads / meetings) — total. */
+  /** Hub formula denominator (scheduled / meetings / leads) — total. */
   denominator?: number;
-  /** Hub-ready total count text e.g. `109 / 320` — do not recompute. */
+  /** Hub-ready total count text e.g. `112 / 200` — do not recompute. */
   countLabel?: string;
   /**
-   * Hub funnel prose e.g. `109 meetings from 320 leads`.
+   * Hub funnel prose e.g. `112 successful from 200 scheduled`.
    * Prefer over `countLabel` on the TOTAL face — do not invent on FE.
    */
   countDetail?: string;
@@ -361,10 +361,41 @@ export type ConversionCard = {
   denominatorOld?: number;
 };
 
+/** Lead → Meeting: Pre-10 Successful ÷ Pre-10 Scheduled (DRR excluded). */
+export type LeadToMeetingCard = ConversionCard & {
+  cardKey: "leadToMeeting";
+  /** Compat: scheduled count (Pre-10). */
+  meetingCount: number;
+  /** Compat: often unused after scheduled/successful metric. */
+  leadCount?: number;
+  successfulCount: number;
+  scheduledCount: number;
+  successfulTotal?: number;
+  successfulNew?: number;
+  successfulOld?: number;
+  scheduledTotal?: number;
+  scheduledNew?: number;
+  scheduledOld?: number;
+  /** e.g. `200 scheduled · 150 new · 50 old` */
+  scheduledLabel?: string;
+  /** e.g. `112 successful · 90 new · 22 old` */
+  successfulLabel?: string;
+  metric?: "pre10_scheduled_to_successful" | string;
+  excludesDrr?: boolean;
+};
+
 /** Shared window-total funnel labels from Hub `performanceCards.counts.funnel`. */
 export type PerformanceFunnelCounts = {
   leads: number;
   meetings: number;
+  /** Pre-10 scheduled (alias of meetings when Hub sends scheduled*). */
+  scheduled?: number;
+  scheduledNew?: number;
+  scheduledOld?: number;
+  /** Pre-10 Meeting Successful. */
+  successful?: number;
+  successfulNew?: number;
+  successfulOld?: number;
   bookings: number;
   closedWon: number;
   leadToMeetingLabel?: string;
@@ -400,9 +431,16 @@ export type PerformanceCards = {
     leads: number;
     leadsNew?: number;
     leadsOld?: number;
+    /** Alias of Pre-10 scheduled (compat). */
     meetings: number;
     meetingsNew?: number;
     meetingsOld?: number;
+    scheduled?: number;
+    scheduledNew?: number;
+    scheduledOld?: number;
+    successful?: number;
+    successfulNew?: number;
+    successfulOld?: number;
     bookings: number;
     bookingsNew?: number;
     bookingsOld?: number;
@@ -416,7 +454,7 @@ export type PerformanceCards = {
     bookingValue: BookingValueCard;
     weightedPipeline: WeightedPipelineCard;
     totalLeads: TotalLeadsCard;
-    leadToMeeting: ConversionCard & { leadCount: number; meetingCount: number };
+    leadToMeeting: LeadToMeetingCard;
     meetingToBooking: ConversionCard & { meetingCount: number; bookingCount: number };
     conversion: ConversionCard & { leadCount: number; closedCount: number };
   };
@@ -1685,25 +1723,50 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       asNum(
         totalLeadsCard.leadCount,
         asNum(
-          leadToMeeting.leadCount,
+          conversion.leadCount,
+          asNum(conversionParsedEarly?.den, 0),
+        ),
+      ),
+    ),
+  );
+  // Pre-10 scheduled is the Lead→Meeting denominator and Meeting→Booking denominator.
+  const scheduledCount = asNum(
+    counts.scheduled,
+    asNum(
+      leadToMeeting.scheduledCount,
+      asNum(
+        leadToMeeting.scheduledTotal,
+        asNum(
+          leadToMeeting.denominator,
           asNum(
-            conversion.leadCount,
-            asNum(leadMeetingParsedEarly?.den, conversionParsedEarly?.den ?? 0),
+            counts.meetings,
+            asNum(
+              leadToMeeting.meetingCount,
+              asNum(
+                meetingToBooking.meetingCount,
+                asNum(leadMeetingParsedEarly?.den, meetingBookingParsedEarly?.den ?? 0),
+              ),
+            ),
           ),
         ),
       ),
     ),
   );
-  const meetingsCount = asNum(
-    counts.meetings,
+  const successfulCount = asNum(
+    counts.successful,
     asNum(
-      leadToMeeting.meetingCount,
+      leadToMeeting.successfulCount,
       asNum(
-        meetingToBooking.meetingCount,
-        asNum(leadMeetingParsedEarly?.num, meetingBookingParsedEarly?.den ?? 0),
+        leadToMeeting.successfulTotal,
+        asNum(
+          leadToMeeting.numerator,
+          asNum(leadMeetingParsedEarly?.num, 0),
+        ),
       ),
     ),
   );
+  // `meetings*` stays as scheduled alias for Meeting→Booking + older callers.
+  const meetingsCount = asNum(counts.meetings, scheduledCount);
   const bookingsCount = asNum(
     counts.bookings,
     asNum(meetingToBooking.bookingCount, meetingBookingParsedEarly?.num ?? 0),
@@ -1730,8 +1793,6 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       counts.leads_new,
       totalLeadsCard.newCount,
       totalLeadsCard.new_count,
-      leadToMeeting.denominatorNew,
-      readNestedFaceCount(leadToMeeting, "denominator", "new"),
       readNestedFaceCount(totalLeadsCard, "value", "new"),
     ),
     explicitOld: firstPresentNum(
@@ -1739,37 +1800,65 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       counts.leads_old,
       totalLeadsCard.oldCount,
       totalLeadsCard.old_count,
-      leadToMeeting.denominatorOld,
-      readNestedFaceCount(leadToMeeting, "denominator", "old"),
       readNestedFaceCount(totalLeadsCard, "value", "old"),
     ),
   });
   const leadsNew = leadsSplit.newCount;
   const leadsOld = leadsSplit.oldCount;
 
-  const meetingsSplit = resolveNewOldCount({
-    total: meetingsCount,
+  const scheduledSplit = resolveNewOldCount({
+    total: scheduledCount,
     explicitNew: firstPresentNum(
+      counts.scheduledNew,
+      counts.scheduled_new,
       counts.meetingsNew,
       counts.meetings_new,
-      leadToMeeting.numeratorNew,
-      leadToMeeting.meetingCountNew,
+      leadToMeeting.scheduledNew,
+      leadToMeeting.denominatorNew,
       meetingToBooking.denominatorNew,
-      readNestedFaceCount(leadToMeeting, "numerator", "new"),
+      readNestedFaceCount(leadToMeeting, "scheduled", "new"),
+      readNestedFaceCount(leadToMeeting, "denominator", "new"),
       readNestedFaceCount(meetingToBooking, "denominator", "new"),
     ),
     explicitOld: firstPresentNum(
+      counts.scheduledOld,
+      counts.scheduled_old,
       counts.meetingsOld,
       counts.meetings_old,
-      leadToMeeting.numeratorOld,
-      leadToMeeting.meetingCountOld,
+      leadToMeeting.scheduledOld,
+      leadToMeeting.denominatorOld,
       meetingToBooking.denominatorOld,
-      readNestedFaceCount(leadToMeeting, "numerator", "old"),
+      readNestedFaceCount(leadToMeeting, "scheduled", "old"),
+      readNestedFaceCount(leadToMeeting, "denominator", "old"),
       readNestedFaceCount(meetingToBooking, "denominator", "old"),
     ),
   });
-  const meetingsNew = meetingsSplit.newCount;
-  const meetingsOld = meetingsSplit.oldCount;
+  const scheduledNew = scheduledSplit.newCount;
+  const scheduledOld = scheduledSplit.oldCount;
+  const meetingsNew = scheduledNew;
+  const meetingsOld = scheduledOld;
+
+  const successfulSplit = resolveNewOldCount({
+    total: successfulCount,
+    explicitNew: firstPresentNum(
+      counts.successfulNew,
+      counts.successful_new,
+      leadToMeeting.successfulNew,
+      leadToMeeting.numeratorNew,
+      readNestedFaceCount(leadToMeeting, "successful", "new"),
+      readNestedFaceCount(leadToMeeting, "numerator", "new"),
+    ),
+    explicitOld: firstPresentNum(
+      counts.successfulOld,
+      counts.successful_old,
+      leadToMeeting.successfulOld,
+      leadToMeeting.numeratorOld,
+      readNestedFaceCount(leadToMeeting, "successful", "old"),
+      readNestedFaceCount(leadToMeeting, "numerator", "old"),
+    ),
+  });
+  const successfulNew = successfulSplit.newCount;
+  const successfulOld = successfulSplit.oldCount;
 
   const bookingsSplit = resolveNewOldCount({
     total: bookingsCount,
@@ -1815,16 +1904,13 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
 
   const leadMeetingNum = asNum(
     leadToMeeting.numerator,
-    asNum(
-      leadToMeeting.meetingCount,
-      asNum(meetingsCount, leadMeetingParsedEarly?.num ?? 0),
-    ),
+    asNum(leadToMeeting.successfulCount, asNum(successfulCount, leadMeetingParsedEarly?.num ?? 0)),
   );
   const leadMeetingDen = asNum(
     leadToMeeting.denominator,
     asNum(
-      leadToMeeting.leadCount,
-      asNum(leadsCount, leadMeetingParsedEarly?.den ?? 0),
+      leadToMeeting.scheduledCount,
+      asNum(scheduledCount, leadMeetingParsedEarly?.den ?? 0),
     ),
   );
   const meetingBookingNum = asNum(
@@ -1859,31 +1945,39 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
   // Prefer explicit *New; skip placeholder 0 when period totals exist (New = month total).
   const leadMeetingNumNew = preferPositiveOrFallback(
     firstPresentNum(
+      leadToMeeting.successfulNew,
       leadToMeeting.numeratorNew,
+      readNestedFaceCount(leadToMeeting, "successful", "new"),
       readNestedFaceCount(leadToMeeting, "numerator", "new"),
     ),
-    meetingsNew > 0 ? meetingsNew : leadMeetingNum,
+    successfulNew > 0 ? successfulNew : leadMeetingNum,
   );
   const leadMeetingDenNew = preferPositiveOrFallback(
     firstPresentNum(
+      leadToMeeting.scheduledNew,
       leadToMeeting.denominatorNew,
+      readNestedFaceCount(leadToMeeting, "scheduled", "new"),
       readNestedFaceCount(leadToMeeting, "denominator", "new"),
     ),
-    leadsNew > 0 ? leadsNew : leadMeetingDen,
+    scheduledNew > 0 ? scheduledNew : leadMeetingDen,
   );
   const leadMeetingNumOld = asNum(
     firstPresentNum(
+      leadToMeeting.successfulOld,
       leadToMeeting.numeratorOld,
+      readNestedFaceCount(leadToMeeting, "successful", "old"),
       readNestedFaceCount(leadToMeeting, "numerator", "old"),
     ),
-    meetingsOld,
+    successfulOld,
   );
   const leadMeetingDenOld = asNum(
     firstPresentNum(
+      leadToMeeting.scheduledOld,
       leadToMeeting.denominatorOld,
+      readNestedFaceCount(leadToMeeting, "scheduled", "old"),
       readNestedFaceCount(leadToMeeting, "denominator", "old"),
     ),
-    leadsOld,
+    scheduledOld,
   );
 
   const meetingBookingNumNew = preferPositiveOrFallback(
@@ -1968,6 +2062,12 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       meetings: meetingsCount,
       meetingsNew,
       meetingsOld,
+      scheduled: scheduledCount,
+      scheduledNew,
+      scheduledOld,
+      successful: successfulCount,
+      successfulNew,
+      successfulOld,
       bookings: bookingsCount,
       bookingsNew,
       bookingsOld,
@@ -1983,6 +2083,14 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
         leadToMeeting,
         meetingToBooking,
         conversion,
+        {
+          scheduled: scheduledCount,
+          scheduledNew,
+          scheduledOld,
+          successful: successfulCount,
+          successfulNew,
+          successfulOld,
+        },
       ),
     },
     cards: {
@@ -2053,8 +2161,39 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
         targetPercent: asNum(leadToMeeting.targetPercent, leadTarget),
         variancePercent: asNum(leadToMeeting.variancePercent),
         varianceLabel: hubLabel(leadToMeeting.varianceLabel, "0%"),
-        leadCount: asNum(leadToMeeting.leadCount, leadMeetingDen),
-        meetingCount: asNum(leadToMeeting.meetingCount, leadMeetingNum),
+        leadCount: asNum(leadToMeeting.leadCount, leadsCount),
+        meetingCount: asNum(
+          leadToMeeting.meetingCount,
+          asNum(leadToMeeting.scheduledCount, leadMeetingDen),
+        ),
+        successfulCount: leadMeetingNum,
+        scheduledCount: leadMeetingDen,
+        successfulTotal: asNum(leadToMeeting.successfulTotal, leadMeetingNum),
+        successfulNew: leadMeetingNumNew,
+        successfulOld: leadMeetingNumOld,
+        scheduledTotal: asNum(leadToMeeting.scheduledTotal, leadMeetingDen),
+        scheduledNew: leadMeetingDenNew,
+        scheduledOld: leadMeetingDenOld,
+        successfulLabel: hubCountDetail(
+          leadToMeeting.successfulLabel,
+          leadToMeeting.successful_label,
+          `${formatInsightsCount(leadMeetingNum)} successful · ${formatInsightsCount(leadMeetingNumNew)} new · ${formatInsightsCount(leadMeetingNumOld)} old`,
+        ),
+        scheduledLabel: hubCountDetail(
+          leadToMeeting.scheduledLabel,
+          leadToMeeting.scheduled_label,
+          `${formatInsightsCount(leadMeetingDen)} scheduled · ${formatInsightsCount(leadMeetingDenNew)} new · ${formatInsightsCount(leadMeetingDenOld)} old`,
+        ),
+        metric: hubLabel(
+          leadToMeeting.metric,
+          "pre10_scheduled_to_successful",
+        ) as LeadToMeetingCard["metric"],
+        excludesDrr:
+          leadToMeeting.excludesDrr === true ||
+          leadToMeeting.excludes_drr === true ||
+          String(leadToMeeting.excludesDrr ?? leadToMeeting.excludes_drr ?? "")
+            .trim()
+            .toLowerCase() === "true",
         numerator: leadMeetingNum,
         denominator: leadMeetingDen,
         numeratorNew: leadMeetingNumNew,
@@ -2068,9 +2207,13 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
         ),
         countDetail: hubCountDetail(
           leadToMeeting.countDetail ?? leadToMeeting.count_detail,
+          `${formatInsightsCount(leadMeetingNum)} successful from ${formatInsightsCount(leadMeetingDen)} scheduled`,
           leadToMeeting.countLabel ?? leadToMeeting.count_label,
         ),
-        formula: hubLabel(leadToMeeting.formula, "meetings / leads"),
+        formula: hubLabel(
+          leadToMeeting.formula,
+          "pre10 successful / pre10 scheduled",
+        ),
         trend: asTrend(leadToMeeting.trend),
         status: asCardStatus(leadToMeeting.status),
         tone: asTone(leadToMeeting.tone),
@@ -2250,10 +2393,11 @@ function readSegmentCount(
  * Hub alternate shape:
  *   card.new.numerator / card.old.denominator
  *   card.new.value / card.old.value
+ *   card.new.scheduled / card.new.successful (Lead → Meeting Pre-10)
  */
 function readNestedFaceCount(
   card: Record<string, unknown>,
-  field: "numerator" | "denominator" | "value",
+  field: "numerator" | "denominator" | "value" | "scheduled" | "successful",
   face: "new" | "old",
 ): number | null {
   const faceObj =
@@ -2307,12 +2451,28 @@ function normalizePerformanceFunnel(
   leadToMeeting: Record<string, unknown>,
   meetingToBooking: Record<string, unknown>,
   conversion: Record<string, unknown>,
+  pre10?: {
+    scheduled: number;
+    scheduledNew: number;
+    scheduledOld: number;
+    successful: number;
+    successfulNew: number;
+    successfulOld: number;
+  },
 ): PerformanceFunnelCounts {
   const o =
     raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const scheduled = asNum(o.scheduled, asNum(pre10?.scheduled, meetings));
+  const successful = asNum(o.successful, pre10?.successful ?? 0);
   return {
     leads: asNum(o.leads, leads),
-    meetings: asNum(o.meetings, meetings),
+    meetings: asNum(o.meetings, scheduled),
+    scheduled,
+    scheduledNew: asNum(o.scheduledNew ?? o.scheduled_new, pre10?.scheduledNew ?? 0),
+    scheduledOld: asNum(o.scheduledOld ?? o.scheduled_old, pre10?.scheduledOld ?? 0),
+    successful,
+    successfulNew: asNum(o.successfulNew ?? o.successful_new, pre10?.successfulNew ?? 0),
+    successfulOld: asNum(o.successfulOld ?? o.successful_old, pre10?.successfulOld ?? 0),
     bookings: asNum(o.bookings, bookings),
     closedWon: asNum(o.closedWon ?? o.closed_won, closedWon),
     leadToMeetingLabel: hubCountDetail(
@@ -2320,6 +2480,7 @@ function normalizePerformanceFunnel(
       o.lead_to_meeting_label,
       leadToMeeting.countDetail,
       leadToMeeting.count_detail,
+      `${formatInsightsCount(successful)} successful from ${formatInsightsCount(scheduled)} scheduled`,
     ),
     meetingToBookingLabel: hubCountDetail(
       o.meetingToBookingLabel,
@@ -2964,6 +3125,12 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
     meetings: 0,
     meetingsNew: 0,
     meetingsOld: 0,
+    scheduled: 0,
+    scheduledNew: 0,
+    scheduledOld: 0,
+    successful: 0,
+    successfulNew: 0,
+    successfulOld: 0,
     bookings: 0,
     bookingsNew: 0,
     bookingsOld: 0,
@@ -2973,6 +3140,12 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
     funnel: {
       leads: 0,
       meetings: 0,
+      scheduled: 0,
+      scheduledNew: 0,
+      scheduledOld: 0,
+      successful: 0,
+      successfulNew: 0,
+      successfulOld: 0,
       bookings: 0,
       closedWon: 0,
     },
@@ -3028,6 +3201,18 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
       varianceLabel: "0%",
       leadCount: 0,
       meetingCount: 0,
+      successfulCount: 0,
+      scheduledCount: 0,
+      successfulTotal: 0,
+      successfulNew: 0,
+      successfulOld: 0,
+      scheduledTotal: 0,
+      scheduledNew: 0,
+      scheduledOld: 0,
+      successfulLabel: "0 successful · 0 new · 0 old",
+      scheduledLabel: "0 scheduled · 0 new · 0 old",
+      metric: "pre10_scheduled_to_successful",
+      excludesDrr: true,
       numerator: 0,
       denominator: 0,
       numeratorNew: 0,
@@ -3035,7 +3220,8 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
       numeratorOld: 0,
       denominatorOld: 0,
       countLabel: "0 / 0",
-      countDetail: undefined,
+      countDetail: "0 successful from 0 scheduled",
+      formula: "pre10 successful / pre10 scheduled",
       trend: "flat",
       status: "behind",
       tone: "neutral",

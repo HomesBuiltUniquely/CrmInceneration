@@ -9,10 +9,19 @@ export type BookingDatePresetId =
   | "previousMonth"
   | "custom";
 
+/**
+ * Hub `dateMode` for Booking & Token deals:
+ * - recognition / booking → Booking date (token taken / booking done / bookingDate)
+ * - punch / created_at → Punch date (`createdAt`)
+ */
+export type BookingDateMode = "recognition" | "punch";
+
 export type BookingDateFilterState = {
   preset: BookingDatePresetId;
   customFrom: string;
   customTo: string;
+  /** Deals list date basis. Default Booking date (`recognition`) when omitted. */
+  dateMode?: BookingDateMode;
 };
 
 /**
@@ -25,6 +34,7 @@ export const DEFAULT_BOOKING_DATE_FILTER: BookingDateFilterState = {
   preset: "currentMonth",
   customFrom: "",
   customTo: "",
+  dateMode: "recognition",
 };
 
 /** Same default as Booking/Token — current month auto-rolls. */
@@ -156,15 +166,34 @@ export type BookingDateApiParams = {
   dateRange?: string;
   submittedFrom?: string;
   submittedTo?: string;
+  /** Hub deals: recognition (booking) | punch (createdAt). */
+  dateMode?: BookingDateMode;
 };
+
+export function normalizeBookingDateMode(raw?: string | null): BookingDateMode {
+  const key = (raw ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (
+    key === "punch" ||
+    key === "created" ||
+    key === "created_at" ||
+    key === "submitted"
+  ) {
+    return "punch";
+  }
+  return "recognition";
+}
 
 /** Map UI preset → Hub `dateRange` query param (custom dates use submittedFrom/To). */
 export function bookingDateFilterApiParams(filter: BookingDateFilterState): BookingDateApiParams {
-  if (filter.preset === "all") return {};
+  const dateMode = normalizeBookingDateMode(filter.dateMode);
+  if (filter.preset === "all") {
+    // Mode ignored for filtering when no window; still send for sort basis.
+    return { dateMode };
+  }
 
   if (filter.preset === "currentMonth" || filter.preset === "custom") {
     const range = resolveBookingDateRange(filter);
-    const params: BookingDateApiParams = {};
+    const params: BookingDateApiParams = { dateMode };
     if (range.submittedFrom) params.submittedFrom = range.submittedFrom;
     if (range.submittedTo) params.submittedTo = range.submittedTo;
     return params;
@@ -177,7 +206,49 @@ export function bookingDateFilterApiParams(filter: BookingDateFilterState): Book
     "1year": "1y",
   };
   const dateRange = dateRangeByPreset[filter.preset];
-  return dateRange ? { dateRange } : {};
+  return dateRange ? { dateRange, dateMode } : { dateMode };
+}
+
+/** Instant used for client-side safety filtering under the selected dateMode. */
+export function dealInstantForDateMode(
+  deal: {
+    createdAt?: string | null;
+    submittedAt?: string | null;
+    bookingDate?: string | null;
+    tokenRecognitionDate?: string | null;
+    bookingRecognitionDate?: string | null;
+    bookingDoneDate?: string | null;
+    tokenTakenDate?: string | null;
+    tokenPaidDate?: string | null;
+    tenPercentPaidDate?: string | null;
+  },
+  mode: BookingDateMode,
+): number | null {
+  const parse = (raw?: string | null): number | null => {
+    const text = (raw ?? "").trim();
+    if (!text) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+      return localYmdBounds(text, false).getTime();
+    }
+    const ms = new Date(text).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  };
+
+  if (mode === "punch") {
+    return parse(deal.createdAt) ?? parse(deal.submittedAt);
+  }
+
+  return (
+    parse(deal.tokenRecognitionDate) ??
+    parse(deal.bookingRecognitionDate) ??
+    parse(deal.bookingDoneDate) ??
+    parse(deal.tenPercentPaidDate) ??
+    parse(deal.tokenTakenDate) ??
+    parse(deal.tokenPaidDate) ??
+    parse(deal.bookingDate) ??
+    parse(deal.createdAt) ??
+    parse(deal.submittedAt)
+  );
 }
 
 /** @deprecated Prefer bookingDateFilterApiParams for Hub queries */
@@ -202,36 +273,41 @@ export function localCalendarMonthKey(now = new Date()): string {
   return `${y}-${m}`;
 }
 
+export function bookingDateModeLabel(mode: BookingDateMode): string {
+  return mode === "punch" ? "Punch date" : "Booking date";
+}
+
 export function bookingDateFilterSummary(filter: BookingDateFilterState): string {
   const range = resolveBookingDateRange(filter);
-  if (filter.preset === "all") return "All time";
+  const modeTag = bookingDateModeLabel(normalizeBookingDateMode(filter.dateMode));
+  if (filter.preset === "all") return `All time · ${modeTag}`;
   if (filter.preset === "currentMonth") {
     const label = new Date().toLocaleDateString("en-IN", {
       month: "long",
       year: "numeric",
     });
-    return `This month · ${label}`;
+    return `This month · ${label} · ${modeTag}`;
   }
-  if (filter.preset === "3months") return "Last 3 months";
-  if (filter.preset === "6months") return "Last 6 months";
-  if (filter.preset === "1year") return "Last 1 year";
+  if (filter.preset === "3months") return `Last 3 months · ${modeTag}`;
+  if (filter.preset === "6months") return `Last 6 months · ${modeTag}`;
+  if (filter.preset === "1year") return `Last 1 year · ${modeTag}`;
   if (filter.preset === "previousMonth") {
     const now = new Date();
     const label = new Date(now.getFullYear(), now.getMonth() - 1, 1).toLocaleDateString("en-IN", {
       month: "long",
       year: "numeric",
     });
-    return `Previous month · ${label}`;
+    return `Previous month · ${label} · ${modeTag}`;
   }
   if (filter.preset === "custom") {
     if (range.submittedFrom && range.submittedTo) {
-      return `${formatDisplayDate(range.submittedFrom)} – ${formatDisplayDate(range.submittedTo)}`;
+      return `${formatDisplayDate(range.submittedFrom)} – ${formatDisplayDate(range.submittedTo)} · ${modeTag}`;
     }
-    if (range.submittedFrom) return `From ${formatDisplayDate(range.submittedFrom)}`;
-    if (range.submittedTo) return `Until ${formatDisplayDate(range.submittedTo)}`;
-    return "Custom range";
+    if (range.submittedFrom) return `From ${formatDisplayDate(range.submittedFrom)} · ${modeTag}`;
+    if (range.submittedTo) return `Until ${formatDisplayDate(range.submittedTo)} · ${modeTag}`;
+    return `Custom range · ${modeTag}`;
   }
-  return "All time";
+  return `All time · ${modeTag}`;
 }
 
 export const BOOKING_DATE_PRESETS: {
