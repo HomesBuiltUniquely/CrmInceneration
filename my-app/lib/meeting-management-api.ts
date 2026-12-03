@@ -11,7 +11,11 @@ import { crmLeadTypeToApiLabel } from "@/lib/crm-lead-type-label";
 import { meetingTypeDisplay } from "@/lib/lead-detail-v2-display";
 import { resolveQuoteAmount } from "@/lib/lead-quote-options";
 import { CRM_LEAD_TYPES, readSalesStageFieldsFromLead, type ApiLead, type CrmLeadType } from "@/lib/leads-filter";
-import { pipelineSubStageLabel } from "@/lib/milestone-substage-map";
+import {
+  DESIGN_REFINEMENT_REVISIT_SUBSTAGE,
+  isDesignRefinementSchedulingSubstage,
+  pipelineSubStageLabel,
+} from "@/lib/milestone-substage-map";
 import { isQuoteSentLead } from "@/lib/lead-milestone-insight-tiles";
 import { extractQuoteSentFields } from "@/lib/quote-sent-info";
 import { salesInsightCountLeads } from "@/lib/sales-admin-insight-tiles";
@@ -33,9 +37,15 @@ import {
   type MeetingStatus,
 } from "@/lib/meeting-management-data";
 import {
+  drrProgressDisplayLabel,
+  hubMeetingKindQueryCodes,
+  hubProgressQueryCodes,
+  isDesignRefinementMeetingLabel,
   isMeetingSuccessfulProgress,
   MEETING_PROGRESS_CODES,
   normalizeMeetingProgressCode,
+  resolveMeetingKind,
+  type MeetingKind,
   type MeetingProgress,
 } from "@/lib/meeting-progress";
 import {
@@ -131,6 +141,8 @@ function boardProgress(row: Record<string, unknown>): MeetingRecord["progress"] 
     if (code === "MEETING_SUCCESSFUL") return "MEETING_SUCCESSFUL_QUOTE_PENDING";
     return undefined;
   }
+  if (code === "SCHEDULED_DRR") return "SCHEDULED";
+  if (code === "MEETING_SUCCESSFUL_DRR") return "MEETING_SUCCESSFUL_QUOTE_PENDING";
   return code;
 }
 
@@ -337,8 +349,7 @@ function toRecord(
   const salesEmail = readString(row, "salesEmail", "salesUserEmail", "sales_user_email", "createdByEmail");
   const sourceCode = sourceCodeOf(readString(row, "source", "Source"));
   const appointmentSource = sourceLabel(sourceCode);
-  const meetingLabel = readString(row, "meetingLabel", "meeting_label", "designMilestone", "design_milestone");
-  const meetingLevel = meetingLevelLabel(meetingLabel, sourceCode);
+  const rawMeetingLabel = readString(row, "meetingLabel", "meeting_label", "designMilestone", "design_milestone");
   const scheduledAtRaw = readString(row, "createdAt", "CreatedAt", "created_at");
   const updatedAtRaw = readString(row, "updatedAt", "UpdatedAt", "updated_at", "rescheduledAt");
   const scheduledAtMs = Math.max(Date.parse(scheduledAtRaw) || 0, Date.parse(updatedAtRaw) || 0);
@@ -357,6 +368,13 @@ function toRecord(
   const value = quoteSent && quotation > 0 ? quotation : budget > 0 ? budget : quotation > 0 ? quotation : 0;
   const stageFields = lead ? readSalesStageFieldsFromLead(lead) : { milestoneStage: "", milestoneStageCategory: "", milestoneSubStage: "" };
   const milestoneSubStage = pipelineSubStageLabel(stageFields.milestoneSubStage);
+  const meetingLabel =
+    isDesignRefinementMeetingLabel(rawMeetingLabel) || isDesignRefinementSchedulingSubstage(milestoneSubStage)
+      ? rawMeetingLabel && isDesignRefinementMeetingLabel(rawMeetingLabel)
+        ? rawMeetingLabel
+        : DESIGN_REFINEMENT_REVISIT_SUBSTAGE
+      : rawMeetingLabel;
+  const meetingLevel = meetingLevelLabel(meetingLabel, sourceCode);
   const milestoneBlob = `${stageFields.milestoneStage} ${stageFields.milestoneStageCategory}`.toLowerCase();
   const experienceOrDesign = milestoneBlob.includes("experience") || milestoneBlob.includes("design");
   const offset = meetingOffset(when.date);
@@ -548,6 +566,8 @@ export type MeetingBoardQuery = {
   salesNames?: string[];
   branches?: string[];
   progress?: MeetingProgress[];
+  /** Repeatable Hub filter: PRE10 / DRR. */
+  meetingKinds?: Array<"PRE10" | "DRR">;
   page?: number;
   pageSize?: number;
 };
@@ -754,12 +774,13 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
   const slotEnded = Boolean(date && !quoteLead && hasSlotEnd && indiaWallUtcMs(date, endMin) < nowMs);
   let status: MeetingStatus = "SCHEDULED";
   if (!quoteLead && when) status = slotProgress(date, startMin, endMin);
+  // Soft-cancel: Progress must be CANCELLED even if older Hub still sends progress=SCHEDULED.
   const progress = quoteLead
     ? undefined
-    : apiProgress
-      ?? (meetingStatus === "CANCELLED"
-        ? "SCHEDULED"
-        : meetingSuccessful === true
+    : meetingStatus === "CANCELLED"
+      ? "CANCELLED"
+      : apiProgress
+        ?? (meetingSuccessful === true
           ? quoteSent
             ? "QUOTE_SENT_SUCCESSFUL"
             : "MEETING_SUCCESSFUL_QUOTE_PENDING"
@@ -772,6 +793,23 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
     !quoteLead && meetingStatus !== "CANCELLED" && progress === "MEETING_ABANDONED";
   const appointmentId = readNumber(row, "appointmentId", "id", "Id");
   const value = quoteAmount > 0 ? quoteAmount : budget;
+  const leadTypeCode = leadTypeCodeOf(readString(row, "leadType", "LeadType", "lead_type"));
+  const resolvedLevel = quoteLead && !meetingLabel ? "—" : meetingLevelLabel(meetingLabel, sourceCode);
+  const meetingKind = quoteLead
+    ? undefined
+    : resolveMeetingKind({
+        meetingKind: readString(row, "meetingKind", "meeting_kind"),
+        meetingLabel,
+        meetingLevel: resolvedLevel,
+        milestoneSubStage: readString(row, "milestoneSubStage", "milestone_sub_stage"),
+      });
+  const groupKeyRaw = readString(row, "groupKey", "group_key");
+  const groupKey =
+    groupKeyRaw ||
+    (leadId != null && meetingKind
+      ? `${(leadTypeCode || "lead").toLowerCase()}|${leadId}|${meetingKind}`
+      : undefined);
+  const historyCountRaw = readNumber(row, "historyCount", "history_count");
   return {
     id: appointmentId ?? leadId ?? index + 1,
     order: index + 1,
@@ -788,8 +826,12 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
     designerEmail: readString(row, "designerEmail", "designer_email"),
     meetingType: typeLabel,
     meetingTypeCode: code,
+    meetingKind,
+    groupKey,
+    historyCount:
+      historyCountRaw != null && historyCountRaw > 0 ? Math.floor(historyCountRaw) : undefined,
     meetingLabel: meetingLabel || (sourceCode === "CRM" && !quoteLead ? "quote_meeting" : ""),
-    meetingLevel: quoteLead && !meetingLabel ? "—" : meetingLevelLabel(meetingLabel, sourceCode),
+    meetingLevel: resolvedLevel,
     whenLabel: when ? formatMeetingWhen(offset, startMin) : "—",
     whenNote: "",
     bucket: bucketFor(status, offset),
@@ -798,7 +840,18 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
     locationTone: code ? locationTone(code) : "blue",
     status,
     progress,
-    progressLabel: progressLabel || undefined,
+    progressLabel:
+      meetingStatus === "CANCELLED"
+        ? progressLabel || "Cancelled"
+        : drrProgressDisplayLabel({
+            meetingKind,
+            meetingLabel,
+            meetingLevel: resolvedLevel,
+            meetingStatus,
+            progress,
+          }) ||
+          progressLabel ||
+          undefined,
     meetingStatus,
     cancelledAt: cancelledAtRaw ? formatStamp(cancelledAtRaw) : undefined,
     value,
@@ -811,7 +864,7 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
     appointmentId: quoteLead ? undefined : appointmentId,
     leadId,
     leadType: leadTypeLabel(readString(row, "leadType", "LeadType", "lead_type")),
-    leadTypeCode: leadTypeCodeOf(readString(row, "leadType", "LeadType", "lead_type")),
+    leadTypeCode,
     appointmentSource: sourceRaw ? sourceLabel(sourceCode) : quoteLead ? "—" : "CRM",
     sourceCode,
     salesName,
@@ -830,11 +883,27 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
     quoteLink,
     quoteFollow,
     quoteSentAt: formatStamp(sentRaw),
+    customerQuoteOpenCount: (() => {
+      const n = Number(row.customerQuoteOpenCount ?? row.customer_quote_open_count ?? 0);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    })(),
+    lastCustomerQuoteOpenAt: formatStamp(
+      readString(row, "lastCustomerQuoteOpenAt", "last_customer_quote_open_at"),
+    ),
     meetingSuccessful,
     meetingSuccessfulAt: meetingSuccessfulAt || undefined,
     meetingSuccessfulSource: meetingSuccessfulSource || undefined,
     quoteDelayed,
     needsOutcome,
+    feedbackDesigner: quoteLead
+      ? undefined
+      : readString(row, "feedbackDesigner", "feedback_designer") || undefined,
+    feedbackDesignerAt: quoteLead
+      ? undefined
+      : readString(row, "feedbackDesignerAt", "feedback_designer_at") || undefined,
+    feedbackDesignerBy: quoteLead
+      ? undefined
+      : readString(row, "feedbackDesignerBy", "feedback_designer_by") || undefined,
   };
 }
 
@@ -892,7 +961,15 @@ export function meetingBoardQueryFromSearchParams(params: URLSearchParams): Meet
   if (designers.length) query.designerNames = designers;
   if (sales.length) query.salesNames = sales;
   if (branches.length) query.branches = branches;
-  if (progress.length) query.progress = progress;
+  const meetingKinds = split(params.get("meetingKinds"))
+    .map((value) => value.trim().toUpperCase())
+    .filter((value): value is "PRE10" | "DRR" => value === "PRE10" || value === "DRR");
+  if (progress.length) {
+    const hubProgress = hubProgressQueryCodes(progress);
+    if (hubProgress.length) query.progress = hubProgress;
+  }
+  const kindsForHub = hubMeetingKindQueryCodes(meetingKinds, progress);
+  if (kindsForHub.length) query.meetingKinds = kindsForHub;
   if (params.get("meetingSuccessful") === "1") {
     query.progress = [...new Set([...(query.progress ?? []), "MEETING_SUCCESSFUL" as MeetingProgress])];
   }
@@ -924,6 +1001,7 @@ export async function loadMeetingBoard(query: MeetingBoardQuery = {}): Promise<M
   for (const name of scoped.salesNames ?? []) params.append("salesName", name);
   for (const branch of scoped.branches ?? []) params.append("branch", branch);
   for (const progress of scoped.progress ?? []) params.append("progress", progress);
+  for (const kind of scoped.meetingKinds ?? []) params.append("meetingKind", kind);
   if (scoped.page) params.set("page", String(scoped.page));
   if (scoped.pageSize) params.set("pageSize", String(scoped.pageSize));
   const search = params.toString();
@@ -953,7 +1031,7 @@ export async function loadMeetingBoard(query: MeetingBoardQuery = {}): Promise<M
   };
 }
 
-export type MeetingActivityAction = "SCHEDULED" | "RESCHEDULED" | "CANCELLED";
+export type MeetingActivityAction = "SCHEDULED" | "RESCHEDULED" | "CANCELLED" | "FEEDBACK";
 
 export type MeetingActivity = {
   activityId: number;
@@ -970,10 +1048,88 @@ export type MeetingActivity = {
   meetingType: string;
   customerName: string;
   details: string;
+  feedbackDesigner?: string;
+  previousFeedbackDesigner?: string;
 };
 
 function activityText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+export type MeetingLeadAttemptsPayload = {
+  leadId: number;
+  leadType: string;
+  meetingKind: MeetingKind;
+  groupKey: string;
+  latest: MeetingRecord | null;
+  history: MeetingRecord[];
+  attempts: MeetingRecord[];
+};
+
+/** Latest + older attempts for one lead+kind group (`GET /v1/meetings/lead-attempts`). */
+export async function loadMeetingLeadAttempts(args: {
+  leadId: number;
+  leadType: string;
+  meetingKind: MeetingKind | string;
+}): Promise<MeetingLeadAttemptsPayload> {
+  const params = new URLSearchParams({
+    leadId: String(args.leadId),
+    leadType: args.leadType.trim(),
+    meetingKind: String(args.meetingKind).trim().toUpperCase(),
+  });
+  const res = await fetch(`/api/crm/meeting-management/lead-attempts?${params}`, {
+    cache: "no-store",
+    credentials: "include",
+    headers: getCrmAuthHeaders({ Accept: "application/json" }),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    leadId?: number;
+    leadType?: string;
+    meetingKind?: string;
+    groupKey?: string;
+    latest?: unknown;
+    history?: unknown;
+    attempts?: unknown;
+    error?: string;
+  };
+  if (!res.ok) throw new Error(json.error || "Could not load meeting attempts.");
+  const mapAttempt = (value: unknown, index: number): MeetingRecord | null => {
+    if (!value || typeof value !== "object") return null;
+    try {
+      return mapBoardRow(value as Record<string, unknown>, index, false);
+    } catch {
+      return null;
+    }
+  };
+  const latest = mapAttempt(json.latest, 0);
+  const history = asRecordList(json.history)
+    .map((row, index) => mapAttempt(row, index + 1))
+    .filter((row): row is MeetingRecord => row !== null);
+  const attemptsRaw = asRecordList(json.attempts)
+    .map((row, index) => mapAttempt(row, index))
+    .filter((row): row is MeetingRecord => row !== null);
+  const attempts =
+    attemptsRaw.length > 0
+      ? attemptsRaw
+      : latest
+        ? [latest, ...history]
+        : history;
+  const meetingKind = resolveMeetingKind({
+    meetingKind: json.meetingKind,
+    meetingLabel: latest?.meetingLabel,
+  });
+  return {
+    leadId: Number(json.leadId) || args.leadId,
+    leadType: typeof json.leadType === "string" && json.leadType.trim() ? json.leadType.trim() : args.leadType,
+    meetingKind,
+    groupKey:
+      (typeof json.groupKey === "string" && json.groupKey.trim()) ||
+      latest?.groupKey ||
+      `${args.leadType}|${args.leadId}|${meetingKind}`,
+    latest,
+    history: history.length > 0 ? history : attempts.slice(1),
+    attempts,
+  };
 }
 
 /** Newest-first meeting rows: scheduled, rescheduled, cancelled. */
@@ -1010,5 +1166,7 @@ export async function loadMeetingActivityHistory(leadId: number, leadType: strin
       meetingType: activityText(row.meetingType),
       customerName: activityText(row.customerName),
       details: activityText(row.details),
+      feedbackDesigner: activityText(row.feedbackDesigner) || undefined,
+      previousFeedbackDesigner: activityText(row.previousFeedbackDesigner) || undefined,
     }));
 }

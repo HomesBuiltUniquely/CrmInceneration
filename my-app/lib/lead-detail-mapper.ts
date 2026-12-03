@@ -28,6 +28,10 @@ import {
 } from "@/lib/lead-field-persistence";
 import { extractQuoteSentFields } from "@/lib/quote-sent-info";
 import { isRenovationFeedbackLocked } from "@/lib/milestone-advance-gates";
+import {
+  isClosedWonCustomerSubstage,
+  isClosedWonPathCategory,
+} from "@/lib/milestone-substage-map";
 
 function pickStr(obj: Record<string, unknown>, ...keys: string[]): string {
   for (const k of keys) {
@@ -546,6 +550,8 @@ export function extractStage(detail: Record<string, unknown>) {
     (st?.renovationAssigned as boolean | undefined) ?? false;
   // After Discovery/Data Conversion → Fresh rollback, Hub may still send renovationAssigned.
   // Treat Fresh Lead / Fresh Data as unlocked so Renovation can be assigned again.
+  // Keep Hub exec/manager names whenever Hub says assigned — Fresh unlock must not
+  // wipe them or the post-handoff success toast falsely shows "no capacity".
   const renovationAssigned = isRenovationFeedbackLocked(
     rawRenovationAssigned,
     milestoneStage,
@@ -565,10 +571,12 @@ export function extractStage(detail: Record<string, unknown>) {
     legacyStage: (st?.stage as string | null | undefined) ?? null,
     legacySubstage: substage ?? null,
     renovationAssigned,
-    renovationSalesManager: renovationAssigned
+    /** Hub truth (ignores Fresh unlock) — use for assign toast / badges. */
+    hubRenovationAssigned: rawRenovationAssigned,
+    renovationSalesManager: rawRenovationAssigned
       ? ((st?.renovationSalesManager as string | undefined) ?? null)
       : null,
-    renovationSalesExecutive: renovationAssigned
+    renovationSalesExecutive: rawRenovationAssigned
       ? ((st?.renovationSalesExecutive as string | undefined) ?? null)
       : null,
   };
@@ -664,6 +672,8 @@ export function detailJsonToLead(detail: Record<string, unknown>, leadType: CrmL
         lastQuoteSentAt: qs.lastQuoteSentAt,
         lastQuoteSentBy: qs.lastQuoteSentBy,
         quoteId: qs.quoteId,
+        customerQuoteOpenCount: qs.customerQuoteOpenCount,
+        lastCustomerQuoteOpenAt: qs.lastCustomerQuoteOpenAt,
       };
     })(),
     designQaLink:
@@ -693,6 +703,11 @@ export function detailJsonToLead(detail: Record<string, unknown>, leadType: CrmL
             source: detail.source,
           }),
           updatedRaw: pickStr(detail, "updatedAt", "updated_at", "updatedOn", "modifiedAt"),
+          suppressSyntheticDefault:
+            String(st.milestoneStage ?? "").trim().toLowerCase() === "closed" ||
+            String(st.legacyStage ?? "").trim().toLowerCase() === "closed" ||
+            isClosedWonPathCategory(st.milestoneStageCategory ?? "") ||
+            isClosedWonCustomerSubstage(st.milestoneSubStage ?? ""),
         },
       ) || "",
     agentName: pickStr(detail, "agentName", "agent") || "",
@@ -704,6 +719,7 @@ export function detailJsonToLead(detail: Record<string, unknown>, leadType: CrmL
       const vs = String(detail.verificationStatus ?? "").trim().toLowerCase();
       return vs === "verified" || vs === "true";
     })(),
+    assigneeRole: pickStr(detail, "assigneeRole", "assignee_role") || undefined,
     salesclouserfill: pickBool(
       detail,
       "salesclouserfill",
@@ -722,6 +738,7 @@ export function detailJsonToLead(detail: Record<string, unknown>, leadType: CrmL
       stage: st.legacyStage ?? "Initial Stage",
       substage: { substage: st.legacySubstage ?? null },
       renovationAssigned: st.renovationAssigned,
+      hubRenovationAssigned: st.hubRenovationAssigned,
       renovationSalesManager: st.renovationSalesManager,
       renovationSalesExecutive: st.renovationSalesExecutive,
     },
@@ -792,6 +809,8 @@ export type PresalesCompleteTaskPutFields = {
   bookingType?: string;
   possessionDate?: string;
   clearFollowUp?: boolean;
+  /** Required for Data Conversion / Won / Renovation handoff (Hub verify-equivalent). */
+  pincode?: string;
 };
 
 function applyPresalesCompleteTaskPutFields(
@@ -824,6 +843,14 @@ function applyPresalesCompleteTaskPutFields(
   } else if (fields.followUpDate !== undefined) {
     body.followUpDate = fields.followUpDate;
     body.nextFollowUp = fields.followUpDate;
+  }
+  const pin = fields.pincode?.trim() ?? "";
+  if (pin) {
+    body.pincode = pin;
+    body.propertyPincode = pin;
+    body.pinCode = pin;
+    body.propertyPin = pin;
+    body.zip = pin;
   }
 }
 
@@ -1219,7 +1246,39 @@ function formatActivityTime(iso: string | undefined): string {
   return formatted === "—" ? iso : formatted;
 }
 
-export function mapActivitiesJson(rows: unknown): ActivityItem[] {
+function mapCompleteTaskAttachments(
+  row: Record<string, unknown>,
+  leadType?: import("@/lib/leads-filter").CrmLeadType,
+  leadId?: string,
+): import("@/lib/data").CompleteTaskActivityAttachment[] | undefined {
+  const raw = row.completeTaskAttachments;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const mapped = raw
+    .map((item) => {
+      const a = item as Record<string, unknown>;
+      const id = Number(a.id);
+      if (!Number.isFinite(id)) return null;
+      const contentHref =
+        leadType && leadId
+          ? `/api/crm/lead/${leadType}/${leadId}/complete-task-attachments/${id}/content`
+          : undefined;
+      return {
+        id,
+        originalFilename: String(a.originalFilename ?? "image"),
+        sizeBytes: typeof a.sizeBytes === "number" ? a.sizeBytes : undefined,
+        contentType: typeof a.contentType === "string" ? a.contentType : undefined,
+        contentHref,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+  return mapped.length ? mapped : undefined;
+}
+
+export function mapActivitiesJson(
+  rows: unknown,
+  leadType?: import("@/lib/leads-filter").CrmLeadType,
+  leadId?: string,
+): ActivityItem[] {
   const activityRows = Array.isArray(rows)
     ? rows
     : Array.isArray((rows as { content?: unknown[] } | null)?.content)
@@ -1250,6 +1309,12 @@ export function mapActivitiesJson(rows: unknown): ActivityItem[] {
         ? { old: oldV || "—", new: newV || "—" }
         : undefined;
 
+    const isNote = activityType.toUpperCase().includes("NOTE");
+    const noteText =
+      pickStr(r, "note", "comments") ||
+      (isNote ? pickStr(r, "newValue", "description") : "") ||
+      undefined;
+
     return {
       id,
       type: mapBackendActivityType(activityType),
@@ -1258,7 +1323,8 @@ export function mapActivitiesJson(rows: unknown): ActivityItem[] {
       createdAtIso: pickStr(r, "createdAt", "timestamp"),
       description,
       by: pickStr(r, "performedBy", "performedByName", "userName") || "—",
-      note: pickStr(r, "note", "comments") || undefined,
+      note: noteText,
+      completeTaskAttachments: mapCompleteTaskAttachments(r, leadType, leadId),
       change,
     };
   });
@@ -1272,8 +1338,8 @@ export function mapActivitiesJson(rows: unknown): ActivityItem[] {
 /** Hub activities for lead detail (B&T events use BOOKING_TOKEN_* / BOOKING_PAYMENT_*). */
 export function mapLeadActivitiesJson(
   rows: unknown,
-  _leadType?: import("@/lib/leads-filter").CrmLeadType,
-  _leadId?: string,
+  leadType?: import("@/lib/leads-filter").CrmLeadType,
+  leadId?: string,
 ): ActivityItem[] {
-  return mapActivitiesJson(rows);
+  return mapActivitiesJson(rows, leadType, leadId);
 }

@@ -67,8 +67,10 @@ import {
   assigneeRoleFromLead,
   isPresalesAssigneeRole,
   requiresReassignReason,
+  shouldPromptNotifyCustomer,
   validateReassignReason,
 } from "@/lib/assignment-reassign";
+import { useAssignNotifyCustomerPrompt } from "@/app/Components/Shared/useAssignNotifyCustomerPrompt";
 import { crmLeadTypeToAssignmentLabel } from "@/lib/crm-lead-type-label";
 import { adminPanelApi } from "@/lib/admin-panel-api";
 import {
@@ -91,8 +93,10 @@ import {
   filterLeadsForInsightMode,
   isFirstCallDelayedLead,
   normalizeInsightCountOpts,
+  readEffectiveFollowUpDateRaw,
   type InsightTableMode,
 } from "@/lib/lead-follow-up-insights";
+import { parseFollowUpTimestampMs } from "@/lib/follow-up-date";
 import {
   computeAutoFollowUpDateToPersist,
   persistAutoFollowUpDatesForLeads,
@@ -119,6 +123,12 @@ import {
   type SalesManagerBucketScope,
 } from "@/lib/sales-manager-lead-scope";
 import { computeMilestoneTileCounts } from "@/lib/lead-milestone-insight-tiles";
+import {
+  CRM_SE_FOLLOWUP_START_EVENT,
+  type SeFollowUpStartDetail,
+  readSeFollowUpViewerKey,
+} from "@/lib/sales-executive-followup-day";
+import { readTodaySnapshotLeadKeySet } from "@/lib/sales-executive-followup-day-client";
 import {
   filterLeadsByAssigneeScope,
   formatAssigneeAliasSetQuery,
@@ -650,7 +660,11 @@ function dedupeAdminPoolLeads(leads: ApiLead[]): ApiLead[] {
   for (const lead of leads) {
     const leadIdentifier = leadStableIdentifier(lead);
     const key = leadIdentifier || `__noid_${noIdSeq++}`;
-    if (!byId.has(key)) byId.set(key, lead);
+    const existing = byId.get(key);
+    // Keep the newest touch (reinquiry / re-assign) — first-wins buried latest rows.
+    if (!existing || parseLeadSortTimestamp(lead) >= parseLeadSortTimestamp(existing)) {
+      byId.set(key, lead);
+    }
   }
   return [...byId.values()];
 }
@@ -1638,6 +1652,24 @@ export default function LeadsDataSection({
   useEffect(() => {
     onInsightTableModeChange?.(insightTableMode);
   }, [insightTableMode, onInsightTableModeChange]);
+
+  useEffect(() => {
+    const onSeFollowUpStart = (event: Event) => {
+      const detail = (event as CustomEvent<SeFollowUpStartDetail>).detail;
+      const mode: InsightTableMode =
+        detail?.scope === "todayPending" ? "followUpTodayPending" : "followUpToday";
+      setInsightTableMode(mode);
+      setPage(0);
+      window.requestAnimationFrame(() => {
+        document.getElementById("crm-se-followup-table-anchor")?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      });
+    };
+    window.addEventListener(CRM_SE_FOLLOWUP_START_EVENT, onSeFollowUpStart);
+    return () => window.removeEventListener(CRM_SE_FOLLOWUP_START_EVENT, onSeFollowUpStart);
+  }, []);
   const [viewerRole, setViewerRole] = useState(() =>
     typeof window === "undefined"
       ? ""
@@ -1697,6 +1729,7 @@ export default function LeadsDataSection({
   const [rowReassignReason, setRowReassignReason] = useState("");
   const [bulkReassignReason, setBulkReassignReason] = useState("");
   const { notifySuccess, notifyError, notifyInfo } = useGlobalNotifier();
+  const { confirmNotifyCustomer, notifyModal } = useAssignNotifyCustomerPrompt();
   const [managerTeamNames, setManagerTeamNames] = useState<string[]>([]);
   const [relativeTime, setRelativeTime] = useState<string>("Never");
   const [isMinimized, setIsMinimized] = useState(false);
@@ -2369,14 +2402,28 @@ export default function LeadsDataSection({
   );
   const clientScopeRoleKey = normalizeRole(authRoleProp ?? currentRole);
   const showPresalesHierarchyFilters = canUsePresalesHierarchyFilters(clientScopeRoleKey);
+  /** PM can filter to a team Presales Executive (same as SM → Sales Exec). */
+  const allowPresalesExecFilter =
+    showPresalesHierarchyFilters || clientScopeRoleKey === "PRESALES_MANAGER";
   const effectivePresalesManagerFilter = showPresalesHierarchyFilters ? presalesManagerFilter : "";
-  const effectivePresalesExecFilter = showPresalesHierarchyFilters ? presalesExecFilter : "";
+  const effectivePresalesExecFilter = allowPresalesExecFilter ? presalesExecFilter : "";
 
   useEffect(() => {
-    if (showPresalesHierarchyFilters) return;
+    if (allowPresalesExecFilter) {
+      // Admins keep both hierarchy picks; PM only uses Presales Exec — drop Mgr pick.
+      if (!showPresalesHierarchyFilters && presalesManagerFilter) {
+        setPresalesManagerFilter("");
+      }
+      return;
+    }
     if (presalesManagerFilter) setPresalesManagerFilter("");
     if (presalesExecFilter) setPresalesExecFilter("");
-  }, [showPresalesHierarchyFilters, presalesManagerFilter, presalesExecFilter]);
+  }, [
+    allowPresalesExecFilter,
+    showPresalesHierarchyFilters,
+    presalesManagerFilter,
+    presalesExecFilter,
+  ]);
   const managerTeamRoster =
     managerTeamNamesFromHeader.length > 0 ? managerTeamNamesFromHeader : managerTeamNames;
   /** Strict SM bucket: own team only — blocks other SM/SE leads (e.g. Razi) from this inbox. */
@@ -2938,10 +2985,11 @@ export default function LeadsDataSection({
         const queryAssignee = adminGlobalSearchAcrossPools ? "" : assigneeName;
         const stageForReq =
           stageOverride !== undefined ? stageOverride : milestoneStage;
-        // SM combined rebuilds my∪team per request — one large page avoids N× rebuilds.
+        // SM combined / PE-PM: one large page avoids N× BFF merge rebuilds (~20–30s each).
         const pageSize =
-          leadViewKey === "combined" &&
-          (clientScopeRoleKey === "SALES_MANAGER" || clientScopeRoleKey === "MANAGER")
+          (leadViewKey === "combined" &&
+            (clientScopeRoleKey === "SALES_MANAGER" || clientScopeRoleKey === "MANAGER")) ||
+          trustPresalesUpstreamLeadScope(clientScopeRoleKey)
             ? 50_000
             : 500;
         const firstPage = await fetchMergedPage(
@@ -3109,6 +3157,8 @@ export default function LeadsDataSection({
        * filtering the current page content) or Lead/Opp/phase/Total cards diverge (e.g. 308 vs 287 vs 412).
        * Exception: SM combined — Hub my∪team + BFF page meta already match cards; downloading the
        * full inventory on every table load hung on "Loading leads…" then client canView emptied rows.
+       * Exception: PE/PM — Hub JWT + BFF presales-search already scopes the pool; N× mergeAll
+       * page walks (each ~20–30s) hung executives/managers on "Loading leads…" / missing counts.
        */
       const trustHubSmCombinedPaged =
         leadViewKey === "combined" &&
@@ -3117,11 +3167,17 @@ export default function LeadsDataSection({
         !useTeamPersonFetch &&
         activeAssigneeScope.length === 0 &&
         !superAdminPresalesPoolActive;
+      const trustHubPresalesPaged =
+        trustPresalesUpstreamLeadScope(clientScopeRoleKey) &&
+        !salesHierarchyFilterActive &&
+        !useTeamPersonFetch &&
+        activeAssigneeScope.length === 0 &&
+        !superAdminPresalesPoolActive;
       const requiresFullyVisiblePage =
         activeAssigneeScope.length > 1 ||
         salesHierarchyFilterActive ||
         useTeamPersonFetch ||
-        (requiresClientScopedDataset && !trustHubSmCombinedPaged) ||
+        (requiresClientScopedDataset && !trustHubSmCombinedPaged && !trustHubPresalesPaged) ||
         superAdminPresalesPoolActive;
 
       if (useTeamPersonFetch) {
@@ -3332,8 +3388,9 @@ export default function LeadsDataSection({
           stageOverride !== undefined ? "" : categoryForFetch;
         const subForReq = stageOverride !== undefined ? "" : subStageForFetch;
         const pageSize =
-          leadViewKey === "combined" &&
-          (clientScopeRoleKey === "SALES_MANAGER" || clientScopeRoleKey === "MANAGER")
+          (leadViewKey === "combined" &&
+            (clientScopeRoleKey === "SALES_MANAGER" || clientScopeRoleKey === "MANAGER")) ||
+          trustPresalesUpstreamLeadScope(clientScopeRoleKey)
             ? 50_000
             : 500;
         const firstPage = await fetchMergedPage(
@@ -3588,6 +3645,11 @@ export default function LeadsDataSection({
             hubByLeadType && Object.keys(hubByLeadType).length > 0,
           );
           const hubTotal = Number(hubCounts?.totalElements ?? 0);
+          const milestoneToolbarActive = Boolean(
+            milestoneStage.trim() ||
+              milestoneStageCategory.trim() ||
+              milestoneSubStage.trim(),
+          );
           const preferFilteredInventory = preferFilteredLeadInventoryOverHubCounts({
             dateField,
             dateFrom,
@@ -3598,6 +3660,9 @@ export default function LeadsDataSection({
               activeAssigneeScope.length > 0 ? activeAssigneeScope : undefined,
             search: debouncedSearch,
             reinquiry,
+            milestoneStage,
+            milestoneStageCategory,
+            milestoneSubStage,
             leadType: summaryLeadType,
           });
           const baseCounts =
@@ -3660,9 +3725,30 @@ export default function LeadsDataSection({
             lastAdminMilestoneCountsKeyRef.current = milestoneKey;
             onAdminMilestoneCountsSyncRef.current?.(milestoneMap, leadsWorkspace);
           }
-          const displayTotal = preferFilteredInventory
-            ? Math.max(journeyRows.length, ivrRaised.all || 0, summaryTotals.lead + summaryTotals.opportunity)
-            : Math.max(hubTotal, journeyRows.length, ivrRaised.all || 0);
+          /**
+           * Phase cards stay on the full SE/SM pool (`ignoreMilestoneFilter`).
+           * Total Leads must follow Stage/Category/Sub Stage when those are set —
+           * otherwise the pill stays at the unfiltered pool (e.g. 221) while the
+           * table shows Discovery Won only. Also covers my/team views where the
+           * milestone table effect does not run.
+           */
+          const displayTotal = milestoneToolbarActive
+            ? journeyRows.filter((lead) =>
+                leadMatchesWorkspaceMilestoneFilter(
+                  lead,
+                  leadsWorkspace,
+                  milestoneStage,
+                  milestoneStageCategory,
+                  milestoneSubStage,
+                ),
+              ).length
+            : preferFilteredInventory
+              ? Math.max(
+                  journeyRows.length,
+                  ivrRaised.all || 0,
+                  summaryTotals.lead + summaryTotals.opportunity,
+                )
+              : Math.max(hubTotal, journeyRows.length, ivrRaised.all || 0);
           setVisibleFilteredTotal(displayTotal);
           setAdminPoolDisplayTotals({
             uniquePrimary: displayTotal,
@@ -4046,6 +4132,18 @@ export default function LeadsDataSection({
   useEffect(() => {
     const roleKey = normalizeRole(authRoleProp ?? currentRole);
     if (usesAdminLeadsApi(roleKey)) return;
+    /**
+     * PE/PM: table `load()` already syncs Total / phase / Lead Types from one BFF page.
+     * A second full-pool walk raced the table and kept "Loading leads…" / counts spinning.
+     * Still run when assignee scope needs a client inventory rebuild.
+     */
+    if (
+      trustPresalesUpstreamLeadScope(roleKey) &&
+      activeAssigneeScope.length === 0 &&
+      !salesHierarchyFilterActive
+    ) {
+      return;
+    }
 
     let cancelled = false;
     void (async () => {
@@ -4157,6 +4255,12 @@ export default function LeadsDataSection({
           leadView: insightLeadViewForRole,
           dateFrom,
           dateTo,
+          ...(roleKey === "SALES_EXECUTIVE"
+            ? {
+                assigneeUserId: currentUserId,
+                assigneeAliasNorms: currentUserAliases,
+              }
+            : {}),
         };
         const insights = computeFollowUpInsightCounts(insightPool, insightCountOpts);
         const milestoneTiles = computeMilestoneTileCounts(insightPool, insightCountOpts);
@@ -4202,6 +4306,8 @@ export default function LeadsDataSection({
     insightLeadView,
     isGlobalSearchActive,
     effectiveAssigneeScopeKey,
+    activeAssigneeScope.length,
+    salesHierarchyFilterActive,
     superAdminPresalesPoolActive,
     leadsWorkspace,
   ]);
@@ -4238,8 +4344,8 @@ export default function LeadsDataSection({
       leadsWorkspace,
       roleKeyForLoad,
       insightModeActive: false,
-      /** Bust caches: SM bucket allowlist (block other SM/SE leaks e.g. Razi). */
-      tablePagination: "exclude-lost-before-slice-v9-sm-bucket-allowlist",
+      /** Bust caches: PE/PM trust Hub paged (avoid stale full-inventory hang caches). */
+      tablePagination: "exclude-lost-before-slice-v10-presales-hub-paged",
     });
     const cached = opts?.forceNetwork ? null : readLeadsListCache(cacheKey);
 
@@ -4304,9 +4410,11 @@ export default function LeadsDataSection({
 
         // Sales hierarchy (e.g. Aman): Hub `/counts.totalElements` owns Total —
         // do not replace with incomplete merge page length (34 vs 37).
+        // When Stage/Category/date/search narrow the pool, prefer page inventory.
         if (
           leadsWorkspace === "sales" &&
           salesHierarchyFilterActive &&
+          !preferFilteredInventory &&
           !isIvrCallFilterKey(requestLeadType) &&
           (requestLeadType.trim().toLowerCase() || "all") === "all"
         ) {
@@ -4404,7 +4512,8 @@ export default function LeadsDataSection({
             if (
               roleKeyForLoad === "SALES_MANAGER" ||
               roleKeyForLoad === "MANAGER" ||
-              roleKeyForLoad === "SALES_EXECUTIVE"
+              roleKeyForLoad === "SALES_EXECUTIVE" ||
+              trustPresalesUpstreamLeadScope(roleKeyForLoad)
             ) {
               setAdminPoolDisplayTotals({
                 uniquePrimary: badgeTotal,
@@ -4412,6 +4521,18 @@ export default function LeadsDataSection({
                   Number(pageJson.totalRowCount ?? 0),
                   badgeTotal,
                 ),
+              });
+            }
+            // PE/PM: BFF page meta owns Total + phase counts (no second full-pool walk).
+            if (
+              trustPresalesUpstreamLeadScope(roleKeyForLoad) &&
+              leadsWorkspace === "presales" &&
+              badgeTotal >= 0
+            ) {
+              onAdminPresalesSummarySyncRef.current?.({
+                totalMonth: badgeTotal,
+                verifiedMonth: 0,
+                teamVerifiedMonth: 0,
               });
             }
           }
@@ -4465,14 +4586,17 @@ export default function LeadsDataSection({
           }
         }
         /**
-         * SM/SE/PE: insight effect owns Lead Types from the id-merged full journey.
+         * SM/SE: insight effect owns Lead Types from the id-merged full journey.
          * Never merge paged `sourceCounts` — that inflated SE My Assigned (341) above
          * Lead+Opp Total (108) when duplicates raced with the table page.
+         * PE/PM: Hub JWT scope + BFF merge meta is authoritative — apply sourceCounts
+         * so Lead Types populate without a competing full-pool download.
          */
         if (
           usePageMetaForUi &&
           pageJson.sourceCounts &&
-          !requiresClientScopedDataset
+          (!requiresClientScopedDataset ||
+            trustPresalesUpstreamLeadScope(roleKeyForLoad))
         ) {
           const sourceCounts = pageJson.sourceCounts;
           if (preferFilteredInventory) {
@@ -4948,12 +5072,26 @@ export default function LeadsDataSection({
     leadView: roleKeyForInsight === "SALES_ADMIN" ? "default" : insightLeadView,
     dateFrom,
     dateTo,
+    pendingSnapshotLeadKeys:
+      insightTableMode === "followUpTodayPending"
+        ? readTodaySnapshotLeadKeySet(readSeFollowUpViewerKey())
+        : null,
   });
-  const insightFilteredContent = filterLeadsForInsightMode(
+  let insightFilteredContent = filterLeadsForInsightMode(
     tableContent,
     insightTableMode,
     insightOpts,
   );
+  if (
+    insightTableMode === "followUpToday" ||
+    insightTableMode === "followUpTodayPending"
+  ) {
+    insightFilteredContent = [...insightFilteredContent].sort(
+      (a, b) =>
+        (parseFollowUpTimestampMs(readEffectiveFollowUpDateRaw(a)) ?? 0) -
+        (parseFollowUpTimestampMs(readEffectiveFollowUpDateRaw(b)) ?? 0),
+    );
+  }
   const baseRows = insightFilteredContent.map((lead) => {
     const sourceLt = asCrmLeadType(
       lead.leadType,
@@ -4989,17 +5127,22 @@ export default function LeadsDataSection({
     hasMilestoneFilter && !adminMilestoneTableActive && !dedicatedFilterTableView;
   const journeyBadgeFromData =
     data != null ? journeyBadgeTotalFromPage(data) : 0;
+  /**
+   * Client-filtered milestone inventory length (SM/SE full pool), not a Hub page slice.
+   * Never prefer stale `visibleFilteredTotal` from an unfiltered heatmap pass.
+   */
+  const clientMilestoneFilteredTotal = !pagedFromApi
+    ? tableContent.length
+    : visibleFilteredTotal !== null
+      ? visibleFilteredTotal
+      : rows.length;
   const total =
     insightTableMode !== null
       ? rows.length
       : adminMilestoneTableActive
         ? (adminMilestoneInventory ?? []).length
         : clientSideMilestoneFilterActive
-          ? Number(
-              visibleFilteredTotal !== null
-                ? visibleFilteredTotal
-                : rows.length,
-            )
+          ? clientMilestoneFilteredTotal
           : ivrCallFilterActive
             ? Number(data?.totalElements ?? visibleFilteredTotal ?? rows.length)
             : (visibleFilteredTotal ??
@@ -5159,22 +5302,40 @@ export default function LeadsDataSection({
   const buildAssignmentPayloadForGroup = (
     groupLeadType: string,
     groupLeads: LeadRowModel[],
+    notifyCustomer?: boolean,
   ) => {
     const assignees = selectedAssigneeIds.map((userId) => ({
       userId,
       percentage: assignmentMode === "MANUAL" ? Number(manualPercentages[userId] ?? 0) : undefined,
     }));
-    const payload = {
+    const payload: {
+      leadType: string;
+      leadIds: number[];
+      assignmentMode: string;
+      assignees: Array<{ userId: number; percentage?: number }>;
+      reassignReason?: string;
+      notifyCustomer?: boolean;
+    } = {
       leadType: toAssignmentLeadType(groupLeadType),
       leadIds: groupLeads.map((lead) => Number(lead.id)),
       assignmentMode,
       assignees,
     };
     if (bulkAssignNeedsReason && bulkReassignReason.trim()) {
-      return { ...payload, reassignReason: bulkReassignReason.trim() };
+      payload.reassignReason = bulkReassignReason.trim();
+    }
+    if (typeof notifyCustomer === "boolean") {
+      payload.notifyCustomer = notifyCustomer;
     }
     return payload;
   };
+
+  const bulkNeedsNotifyPrompt = useMemo(() => {
+    return selectedAssigneeIds.some((id) => {
+      const u = assigneeUsers.find((row) => row.userId === id);
+      return Boolean(u && shouldPromptNotifyCustomer(u.role));
+    });
+  }, [selectedAssigneeIds, assigneeUsers]);
 
   const validateBulkAssignForm = (): string | null => {
     if (selectedLeads.length === 0) return "Select at least one lead.";
@@ -5233,11 +5394,17 @@ export default function LeadsDataSection({
         setAssignmentError(validationErr);
         return;
       }
+      let notifyCustomer: boolean | undefined;
+      if (bulkNeedsNotifyPrompt) {
+        const choice = await confirmNotifyCustomer();
+        if (choice === null) return;
+        notifyCustomer = choice;
+      }
       setIsExecuteLoading(true);
       const grouped = groupRowsByLeadType(selectedLeads);
       for (const [, leads] of grouped.entries()) {
         const res = await assignmentApi.bulkAssignExecute(
-          buildAssignmentPayloadForGroup(leads[0]!.leadType, leads),
+          buildAssignmentPayloadForGroup(leads[0]!.leadType, leads, notifyCustomer),
         );
         if (res.success === false) {
           setAssignmentError(typeof res.message === "string" ? res.message : "Bulk assign failed.");
@@ -5245,6 +5412,7 @@ export default function LeadsDataSection({
         }
       }
       clearSelection();
+      setShowAssignModal(false);
       await load();
       notifySuccess(
         hasMixedLeadTypes
@@ -5318,20 +5486,28 @@ export default function LeadsDataSection({
       return;
     }
     const newUser = rowAssignUsers.find((u) => u.userId === rowAssignUserId);
-    const needsReason =
-      newUser &&
-      requiresReassignReason({
-        leadType: rowAssignLead.leadType,
-        verified: rowAssignLead.verified,
-        currentAssigneeRole: rowAssignLead.currentAssigneeRole,
-        newAssigneeRole: newUser.role,
-      });
+    if (!newUser) {
+      setRowAssignError("Please select an assignee.");
+      return;
+    }
+    const needsReason = requiresReassignReason({
+      leadType: rowAssignLead.leadType,
+      verified: rowAssignLead.verified,
+      currentAssigneeRole: rowAssignLead.currentAssigneeRole,
+      newAssigneeRole: newUser.role,
+    });
     if (needsReason) {
       const reasonErr = validateReassignReason(rowReassignReason);
       if (reasonErr) {
         setRowAssignError(reasonErr);
         return;
       }
+    }
+    let notifyCustomer: boolean | undefined;
+    if (shouldPromptNotifyCustomer(newUser.role)) {
+      const choice = await confirmNotifyCustomer();
+      if (choice === null) return;
+      notifyCustomer = choice;
     }
     try {
       setRowAssignSubmitting(true);
@@ -5341,6 +5517,7 @@ export default function LeadsDataSection({
         leadId: Number(rowAssignLead.id),
         salesExecutiveId: rowAssignUserId,
         ...(needsReason ? { reassignReason: rowReassignReason.trim() } : {}),
+        ...(typeof notifyCustomer === "boolean" ? { notifyCustomer } : {}),
       });
       if (res.success === false) {
         const msg = typeof res.message === "string" ? res.message : "Assign failed.";
@@ -5486,7 +5663,11 @@ export default function LeadsDataSection({
         ? currentRole === "SALES_MANAGER"
           ? "Closure follow up date — team (Experience & Design → Closed)"
           : "Closure follow up date (Experience & Design → Closed)"
-        : insightTableMode === "overdueActive"
+        : insightTableMode === "followUpToday"
+          ? "Today's follow-up (Discovery · Connection · Experience & Design → Closed)"
+          : insightTableMode === "followUpTodayPending"
+            ? "Pending for today — will go overdue tonight if not completed"
+            : insightTableMode === "overdueActive"
           ? "Lead Overdue (Discovery · Connection)"
           : insightTableMode === "overdueClosure"
             ? "Opportunity Overdue (Experience & Design → Closed)"
@@ -5523,6 +5704,8 @@ export default function LeadsDataSection({
   const insightBannerFollowUpNote =
     insightTableMode === "followUpActive" ||
     insightTableMode === "followUpClosure" ||
+    insightTableMode === "followUpToday" ||
+    insightTableMode === "followUpTodayPending" ||
     insightTableMode === "overdue" ||
     insightTableMode === "overdueActive" ||
     insightTableMode === "overdueClosure" ||
@@ -5593,9 +5776,16 @@ export default function LeadsDataSection({
         adminTotalLeadsDisplay={
           (() => {
             const rk = normalizeRole(authRoleProp ?? currentRole);
-            return rk === "SUPER_ADMIN" || rk === "SALES_ADMIN"
-              ? (adminPoolDisplayTotals ?? undefined)
-              : undefined;
+            if (rk !== "SUPER_ADMIN" && rk !== "SALES_ADMIN") return undefined;
+            /**
+             * Milestone Stage/Category/Sub Stage: pill must follow filtered inventory,
+             * not stale heatmap `adminPoolDisplayTotals` from the full SE/SM pool.
+             */
+            if (adminMilestoneTableActive) {
+              const n = (adminMilestoneInventory ?? []).length;
+              return { uniquePrimary: n, totalRows: n };
+            }
+            return adminPoolDisplayTotals ?? undefined;
           })()
         }
         superAdminSearchPoolTotals={superAdminSearchPoolTotals ?? undefined}
@@ -5645,15 +5835,29 @@ export default function LeadsDataSection({
               : assigneeOptions
         }
         presalesExecOptions={
-          presalesExecs.length
-            ? presalesExecs.map((u) => userName(u)).filter(Boolean)
-            : assigneeUsers
-                .filter((u) => u.role === "PRESALES_EXECUTIVE" || u.role === "PRE_SALES")
-                .map((u) => u.name).length
-              ? assigneeUsers
-                  .filter((u) => u.role === "PRESALES_EXECUTIVE" || u.role === "PRE_SALES")
-                  .map((u) => u.name)
-              : assigneeOptions
+          (() => {
+            const fromHierarchy = presalesExecs
+              .map((u) => userName(u))
+              .filter(Boolean);
+            if (clientScopeRoleKey === "PRESALES_MANAGER") {
+              // PM: team executives only (hierarchy under managerId ∪ header roster).
+              const fromHeader = (presalesTeamExecDisplayNames ?? [])
+                .map((n) => n.trim())
+                .filter(Boolean);
+              const merged = Array.from(
+                new Map(
+                  [...fromHierarchy, ...fromHeader].map((n) => [n.toLowerCase(), n]),
+                ).values(),
+              );
+              return merged.length > 0 ? merged : fromHierarchy;
+            }
+            if (fromHierarchy.length > 0) return fromHierarchy;
+            const fromAssignees = assigneeUsers
+              .filter((u) => u.role === "PRESALES_EXECUTIVE" || u.role === "PRE_SALES")
+              .map((u) => u.name)
+              .filter(Boolean);
+            return fromAssignees.length > 0 ? fromAssignees : assigneeOptions;
+          })()
         }
         assigneeOptions={assigneeOptions}
         pipelineNested={pipelineNested}
@@ -5826,6 +6030,7 @@ export default function LeadsDataSection({
           ) : null}
         </div>
       ) : null}
+      <div id="crm-se-followup-table-anchor" className="scroll-mt-4" />
       <LeadsTable
         rows={visibleRows}
         loading={loading}
@@ -6295,6 +6500,7 @@ export default function LeadsDataSection({
           )}
         </button>
       </div>
+      {notifyModal}
     </>
   );
 }

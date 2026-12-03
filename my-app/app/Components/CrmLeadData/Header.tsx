@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { InsightTableMode } from "@/lib/lead-follow-up-insights";
 import JourneyPhaseHeatmap from "./JourneyPhaseHeatmap";
 import LeadsDataSection from "./LeadsDataSection";
+import SalesExecutiveFollowUpDayHost from "./SalesExecutiveFollowUpDayHost";
 import TopNav from "./TopNav";
 import QuickAccessSidebar from "../Shared/QuickAccessSidebar";
 import SlimScrollArea from "@/app/Components/Shared/SlimScrollArea";
@@ -22,6 +23,7 @@ import {
 } from "@/lib/auth/api";
 import { getCrmAuthHeaders, readStoredCrmToken } from "@/lib/crm-client-auth";
 import { redirectToHallwayPortal } from "@/lib/auth/hallway-portal";
+import { forceSessionExpiredLogout } from "@/lib/auth/session-expiry";
 import {
   appendWorkspaceMilestoneFilterQuery,
   defaultLeadsVerificationStatus,
@@ -34,6 +36,10 @@ import {
   normalizeLegacyHierarchyUser,
 } from "@/lib/hierarchy-user-display";
 import { isLeadTypeAllowedForRole, isPresalesRole, sanitizeLeadTypeForRole } from "@/lib/crm-role-access";
+import {
+  persistPresalesAccessFlagsFromUser,
+  roleMaySeePresalesModule,
+} from "@/lib/presales-access";
 import { fetchPresalesExecutiveNamesForManager } from "@/lib/fetch-presales-executives-for-manager";
 import { setEffectiveNewCrmDateRange } from "@/lib/new-crm-cutoff";
 import { usesAdminLeadsApi } from "@/lib/admin-leads-api";
@@ -247,7 +253,12 @@ export default function Header() {
     if (!authResolved) return;
     const r = normalizeRole(currentRole);
     if (r === "SUPER_ADMIN") return;
-    if (isPresalesLeadsPage && (r === "SALES_EXECUTIVE" || r === "SALES_MANAGER")) {
+    if (
+      isPresalesLeadsPage &&
+      (r === "SALES_EXECUTIVE" ||
+        r === "SALES_MANAGER" ||
+        ((r === "ADMIN" || r === "SALES_ADMIN") && !roleMaySeePresalesModule(r)))
+    ) {
       router.replace("/Leads");
       return;
     }
@@ -315,12 +326,16 @@ export default function Header() {
           .map((v) => v.trim().toLowerCase())
           .filter(Boolean);
         setCurrentUserAliases(Array.from(new Set(aliases)));
+        persistPresalesAccessFlagsFromUser(user);
       })
       .catch((e: unknown) => {
         if (cancelled) return;
         const status = e instanceof GetMeError ? e.status : 0;
         const msg = e instanceof Error ? e.message : "";
+        const errorCode =
+          e instanceof GetMeError ? e.errorCode.trim().toUpperCase() : "";
         const invalidateSession =
+          errorCode === "SESSION_EXPIRED" ||
           status === 401 ||
           status === 403 ||
           status === 404 ||
@@ -340,13 +355,11 @@ export default function Header() {
   useEffect(() => {
     const onAuthExpired = () => {
       try {
-        window.localStorage.removeItem(CRM_TOKEN_STORAGE_KEY);
-        window.localStorage.removeItem(CRM_ROLE_STORAGE_KEY);
-        window.localStorage.removeItem(CRM_USER_NAME_STORAGE_KEY);
         window.sessionStorage.removeItem(HEADER_PERSIST_KEY);
         window.sessionStorage.removeItem(LEADS_VIEW_PERSIST_KEY);
       } finally {
-        redirectToHallwayPortal();
+        // Clears token + expiresAt, then Hallway (or localhost /login).
+        forceSessionExpiredLogout();
       }
     };
     window.addEventListener("crm:auth-expired", onAuthExpired);
@@ -686,6 +699,11 @@ export default function Header() {
         </div>
         <SlimScrollArea contentId="crm-leads-scroll-root" className="xl:h-screen">
           <TopNav search={search} onSearchChange={setSearch} />
+          {currentRole === "SALES_EXECUTIVE" &&
+          leadsWorkspace === "sales" &&
+          !isPresalesLeadsPage ? (
+            <SalesExecutiveFollowUpDayHost enabled={authResolved} displayName={currentUserName} />
+          ) : null}
           {!authResolved ? (
             <div className="mx-auto mt-2 max-w-[1400px] rounded-2xl border border-[var(--crm-border)] bg-[var(--crm-surface)] px-6 py-5 text-[13px] text-[var(--crm-text-muted)]">
               Loading your role access...

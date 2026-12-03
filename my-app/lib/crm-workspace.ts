@@ -18,6 +18,7 @@ import { normalizeStageKey } from "@/lib/milestone-progress";
 import { pipelineSubStageLabel } from "@/lib/milestone-substage-map";
 import type { MilestoneFilterQuery } from "@/lib/presales-milestone";
 import { presalesTopLevelStage, readPresalesMilestoneFromLead } from "@/lib/presales-milestone";
+import { readShowPresalesModule } from "@/lib/presales-access";
 import { isAdminRole } from "@/lib/roleUtils";
 import type { QuickAccessParentItem } from "@/app/Components/Shared/QuickAccessSidebar";
 import {
@@ -239,9 +240,12 @@ export function defaultLeadsVerificationStatus(
   viewerRole?: string,
 ): string {
   if (explicit?.trim()) return explicit.trim();
-  if (workspace === "sales") return "verified";
   const r = normalizeRole(viewerRole ?? "");
+  // Admin Sales/Presales menus: omit Hub verify param — `/admin/*` is assignee-role scoped.
+  // Sales `/Leads` mergeAll still applies `filterLeadsForSalesClientInbox` in the BFF so
+  // unverified / presales-assigned rows never inflate CRM Lead + Total counts.
   if (isAdminRole(r) || r === "SALES_ADMIN") return "";
+  if (workspace === "sales") return "verified";
   return "unverified";
 }
 
@@ -381,10 +385,10 @@ export function defaultVerificationForLeadTypeFilter(
   return defaultLeadsVerificationStatus(workspace, explicit, viewerRole);
 }
 
-/** Presales routes use Hub `presales-search` (JWT-scoped), not sales filter merge only. */
+/** Presales routes use Hub `presales-search`; sales `/Leads` merge marks `leadPool=sales`. */
 export function appendLeadPoolQuery(qs: URLSearchParams, workspace: CrmWorkspace): void {
   if (workspace === "presales") qs.set("leadPool", "presales");
-  else qs.delete("leadPool");
+  else qs.set("leadPool", "sales");
 }
 
 /** Lead detail UI: `?workspace=presales` + session backup from list routes. */
@@ -429,6 +433,9 @@ export function sidebarSectionsForViewer(
 ): QuickAccessParentItem[] {
   const r = normalizeRole(role);
   if (r === "SUPER_ADMIN" || r === "ADMIN" || r === "SALES_ADMIN") {
+    if ((r === "ADMIN" || r === "SALES_ADMIN") && !readShowPresalesModule()) {
+      return dashboardSidebarSections.filter((section) => section.id !== "presales");
+    }
     return dashboardSidebarSections;
   }
   if (workspace === "presales") return presalesWorkspaceSidebarSections;

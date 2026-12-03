@@ -18,6 +18,14 @@ export type ActivityType =
   /** Easebuzz / payment link + settlement events (`BOOKING_PAYMENT_*`). */
   | "payment";
 
+export type CompleteTaskActivityAttachment = {
+  id: number;
+  originalFilename: string;
+  sizeBytes?: number;
+  contentType?: string;
+  contentHref?: string;
+};
+
 export interface ActivityItem {
   id: string;
   type: ActivityType;
@@ -28,6 +36,7 @@ export interface ActivityItem {
   description: string;
   by: string;
   note?: string;
+  completeTaskAttachments?: CompleteTaskActivityAttachment[];
   change?: {
     old: string;
     new: string;
@@ -43,7 +52,10 @@ export type LeadStageBlock = {
   presalesMilestoneSubStage?: string | null;
   stage?: string | null;
   substage?: { substage?: string | null } | null;
+  /** UI lock: false on Fresh Lead/Data even if Hub still has assigned=true. */
   renovationAssigned?: boolean;
+  /** Hub `renovationAssigned` as returned (ignores Fresh unlock). */
+  hubRenovationAssigned?: boolean;
   renovationSalesManager?: string | null;
   renovationSalesExecutive?: string | null;
 };
@@ -103,6 +115,11 @@ export interface Lead {
   stageBlock?: LeadStageBlock;
   /** Presales handoff — when true, presales users see read-only milestone actions. */
   verified?: boolean;
+  /**
+   * Hub-computed from assignee → users.role (not a DB column).
+   * Add/Form pipeline follows this; prefer over verified alone.
+   */
+  assigneeRole?: string;
   /** Backend `salesclouserfill` — true after Design Module confirms Sales Closure submit. */
   salesclouserfill?: boolean;
   /** Backend `paymentReceived` from Sales Closure (`FULL_10%`, `PARTIAL`, `TOKEN`). */
@@ -124,6 +141,9 @@ export interface Lead {
   lastQuoteSentBy?: string | null;
   /** Design / Hub quote id stored in quoteSentInfo. */
   quoteId?: string | null;
+  /** Times customer opened the Design quote link (from quoteSentInfo). */
+  customerQuoteOpenCount?: number;
+  lastCustomerQuoteOpenAt?: string | null;
   /**
    * Read-only from GET detail (`designQaLink` / `design_qa_quiz_url`). Same URL as the Style Discovery email.
    * Do not include on PUT bodies — backend owns persistence.

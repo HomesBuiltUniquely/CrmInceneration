@@ -6,8 +6,11 @@ import {
   crmFloorPlanOpenProxyPath,
 } from "@/lib/crm-floor-plan-proxy";
 import {
+  fileToFloorPlanBase64,
+  floorPlanContentType,
   floorPlanDisplayFileName,
   formatFloorPlanUploadError,
+  isFloorPlanMultipartParseError,
   normalizeFloorPlanS3Key,
   pickFloorPlanPublicLink,
   type FloorPlanFileRef,
@@ -36,6 +39,27 @@ type ParsedApiError = {
   message: string;
   payload: Record<string, unknown> | null;
 };
+
+/** Lead PUT/PATCH/GET failures — preserves Hub status for FE retry UX (e.g. Renovation pincode). */
+export class LeadApiRequestError extends Error {
+  readonly status: number;
+  readonly payload: Record<string, unknown> | null;
+
+  constructor(
+    message: string,
+    status: number,
+    payload: Record<string, unknown> | null = null,
+  ) {
+    super(message);
+    this.name = "LeadApiRequestError";
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
+export function isLeadApiRequestError(err: unknown): err is LeadApiRequestError {
+  return err instanceof LeadApiRequestError;
+}
 
 function isRateLimitMessage(text: string): boolean {
   const t = text.trim().toLowerCase();
@@ -228,6 +252,23 @@ function normalizePresalesMilestonePayload(
     normalizedBody.dynamicFields = dfo;
   }
 
+  // Renovation handoff may send pincode on the same PUT (parity with Verify Lead).
+  const pin = String(
+    normalizedBody.pincode ??
+      normalizedBody.propertyPincode ??
+      normalizedBody.pinCode ??
+      normalizedBody.propertyPin ??
+      normalizedBody.zip ??
+      "",
+  ).trim();
+  if (pin) {
+    normalizedBody.pincode = pin;
+    normalizedBody.propertyPincode = pin;
+    normalizedBody.pinCode = pin;
+    normalizedBody.propertyPin = pin;
+    normalizedBody.zip = pin;
+  }
+
   return applyScheduleDatesToHubPayload(normalizedBody);
 }
 
@@ -269,7 +310,11 @@ async function parseApiError(response: Response): Promise<ParsedApiError> {
 
 async function buildApiError(res: Response, fallback: string): Promise<Error> {
   const parsed = await parseApiError(res);
-  return new Error(parsed.message || fallback);
+  return new LeadApiRequestError(
+    parsed.message || fallback,
+    parsed.status,
+    parsed.payload,
+  );
 }
 
 export async function getLeadDetail(leadType: CrmLeadType, id: string): Promise<Record<string, unknown>> {
@@ -392,7 +437,8 @@ export async function postManualActivity(
   id: string,
   activityType: "CALL" | "WHATSAPP" | "SMS" | "NOTE" | "ASSIGNMENT",
   value: string
-): Promise<string> {
+): Promise<import("@/lib/complete-task-attachments").PostManualActivityResult> {
+  const { parseManualActivityResponse } = await import("@/lib/complete-task-attachments");
   const res = await fetch(`/api/crm/lead/${leadType}/${id}/activity`, {
     method: "POST",
     credentials: "include",
@@ -411,7 +457,7 @@ export async function postManualActivity(
       ),
     );
   }
-  return text;
+  return parseManualActivityResponse(text);
 }
 
 /** Activity text after Presales verify / sales handoff (WhatsApp, IVR, etc.). */
@@ -850,6 +896,9 @@ export async function fetchNewCrmQuotePayloads(
 export type FloorPlanUploadResponse = FloorPlanMetaResponse & {
   userMessage?: string;
   debugMessage?: string;
+  error?: string;
+  type?: string;
+  fallbackPath?: string;
 };
 
 function proxyFloorPlanFilePath(
@@ -876,18 +925,26 @@ function floorPlanFilesFromMeta(
   id: string,
 ): FloorPlanFileRef[] {
   if (!Array.isArray(data.floorPlans)) return [];
+  const topPublic = pickFloorPlanPublicLink(data);
   return data.floorPlans.flatMap((item, position) => {
     if (!item || typeof item !== "object") return [];
     const index = Number.isFinite(item.index) ? Number(item.index) : position;
     const filename = item.filename?.trim() || `Floor plan ${index + 1}.pdf`;
     const viewRaw = item.viewUrl?.trim() ?? "";
     const openRaw = item.openUrl?.trim() || viewRaw;
+    const publicUrl =
+      pickFloorPlanPublicLink({
+        publicUrl: item.publicUrl ?? item.public_url ?? item.publicLink,
+        floorPlanPublicLink: item.floorPlanPublicLink,
+        floorPlanUrl: null,
+      }) || (position === 0 ? topPublic : "");
     return [
       {
         index,
         filename,
         viewPath: proxyFloorPlanFilePath(viewRaw, leadType, id, "content", index),
         openPath: proxyFloorPlanFilePath(openRaw, leadType, id, "content", index),
+        ...(publicUrl ? { publicUrl } : {}),
       },
     ];
   });
@@ -906,12 +963,18 @@ function parseLeadFloorPlanState(
 
   if (listed.length > 0) {
     const first = listed[0]!;
+    const files =
+      publicLink && !first.publicUrl
+        ? listed.map((file, i) =>
+            i === 0 ? { ...file, publicUrl: file.publicUrl || publicLink } : file,
+          )
+        : listed;
     return {
       s3Key: s3Key || first.filename,
-      publicLink,
+      publicLink: publicLink || first.publicUrl || "",
       viewPath: first.viewPath,
       openPath: first.openPath,
-      files: listed,
+      files,
     };
   }
 
@@ -938,6 +1001,7 @@ function parseLeadFloorPlanState(
         filename,
         viewPath,
         openPath,
+        ...(publicLink ? { publicUrl: publicLink } : {}),
       },
     ],
   };
@@ -1029,24 +1093,58 @@ export async function leadPreservingServerFloorPlan<T extends FloorPlanCarrier>(
   }
 }
 
-/** `POST /api/crm/lead/{leadType}/{id}/floor-plan` → adds files. Does not replace the ones already saved. */
-export async function uploadLeadFloorPlan(
+function floorPlanUploadErrorMessage(data: FloorPlanUploadResponse): string {
+  return (
+    data.error?.trim() ||
+    data.userMessage?.trim() ||
+    data.debugMessage?.trim() ||
+    ""
+  );
+}
+
+async function postFloorPlanJson(
   leadType: CrmLeadType,
   id: string,
-  fileOrFiles: File | File[],
-): Promise<LeadFloorPlanState> {
-  const files = (Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles]).filter(
-    (file) => file instanceof File && file.size > 0,
+  files: File[],
+): Promise<{ res: Response; data: FloorPlanUploadResponse }> {
+  const payloadFiles = await Promise.all(
+    files.map(async (file) => ({
+      fileName: file.name || "floor-plan.bin",
+      contentType: floorPlanContentType(file),
+      base64: await fileToFloorPlanBase64(file),
+    })),
   );
-  if (files.length === 0) throw new Error("Choose a floor plan to upload.");
-  for (const file of files) {
-    const validationError = validateFloorPlanFile(file);
-    if (validationError) throw new Error(`${file.name}: ${validationError}`);
-  }
 
+  const res = await fetch(`/api/crm/lead/${leadType}/${id}/floor-plan/json`, {
+    method: "POST",
+    credentials: "include",
+    headers: getCrmAuthHeaders({
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    }),
+    body: JSON.stringify({ files: payloadFiles }),
+    cache: "no-store",
+  });
+
+  let data: FloorPlanUploadResponse = {};
+  try {
+    data = (await res.json()) as FloorPlanUploadResponse;
+  } catch {
+    data = {};
+  }
+  return { res, data };
+}
+
+/**
+ * Legacy multipart path — kept for rare fallback only.
+ * Prefer JSON; on MultipartException / parse failure the caller retries JSON once.
+ */
+async function postFloorPlanMultipart(
+  leadType: CrmLeadType,
+  id: string,
+  files: File[],
+): Promise<{ res: Response; data: FloorPlanUploadResponse }> {
   const formData = new FormData();
-  // Pass filename explicitly — some Android WebViews omit it and the proxy
-  // then treats the part as a string → "Missing file".
   if (files.length === 1) {
     const f = files[0]!;
     formData.append("file", f, f.name || "floor-plan.bin");
@@ -1056,7 +1154,6 @@ export async function uploadLeadFloorPlan(
     }
   }
 
-  // Only Authorization — never set Content-Type (browser must add multipart boundary).
   const headers = new Headers();
   const auth = new Headers(getCrmAuthHeaders()).get("Authorization");
   if (auth) headers.set("Authorization", auth);
@@ -1075,13 +1172,46 @@ export async function uploadLeadFloorPlan(
   } catch {
     data = {};
   }
+  return { res, data };
+}
+
+/**
+ * `POST /api/crm/lead/{leadType}/{id}/floor-plan/json` (preferred).
+ * Adds files; does not replace ones already saved. Avoids Tomcat multipart parse 400s via Vercel.
+ */
+export async function uploadLeadFloorPlan(
+  leadType: CrmLeadType,
+  id: string,
+  fileOrFiles: File | File[],
+): Promise<LeadFloorPlanState> {
+  const files = (Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles]).filter(
+    (file) => file instanceof File && file.size > 0,
+  );
+  if (files.length === 0) throw new Error("Choose a floor plan to upload.");
+  for (const file of files) {
+    const validationError = validateFloorPlanFile(file);
+    if (validationError) throw new Error(`${file.name}: ${validationError}`);
+  }
+
+  let { res, data } = await postFloorPlanJson(leadType, id, files);
+
+  // Older CRM builds may lack /floor-plan/json — try multipart once, then JSON again on parse error.
+  if (!res.ok && (res.status === 404 || res.status === 405)) {
+    const multipart = await postFloorPlanMultipart(leadType, id, files);
+    const multipartMessage = floorPlanUploadErrorMessage(multipart.data);
+    if (
+      !multipart.res.ok &&
+      isFloorPlanMultipartParseError(multipartMessage, multipart.data.type)
+    ) {
+      ({ res, data } = await postFloorPlanJson(leadType, id, files));
+    } else {
+      res = multipart.res;
+      data = multipart.data;
+    }
+  }
 
   if (!res.ok || data.success === false) {
-    const upstream =
-      data.error?.trim() ||
-      data.userMessage?.trim() ||
-      data.debugMessage?.trim() ||
-      "";
+    const upstream = floorPlanUploadErrorMessage(data);
     if (upstream) {
       throw new Error(formatFloorPlanUploadError(upstream));
     }

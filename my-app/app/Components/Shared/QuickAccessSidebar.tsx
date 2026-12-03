@@ -9,11 +9,17 @@ import {
   CRM_USER_NAME_STORAGE_KEY,
   logout as apiLogout,
 } from "@/lib/auth/api";
+import { clearCrmSessionStorage } from "@/lib/auth/hallway-handoff";
 import { redirectToHallwayPortal } from "@/lib/auth/hallway-portal";
+import {
+  CRM_PRESALES_ACCESS_CHANGED_EVENT,
+  roleMaySeePresalesModule,
+} from "@/lib/presales-access";
 import {
   canAccessBookingTokenDashboard,
   canAccessCrmInsights,
   canAccessMeetingManagement,
+  canAccessRecordingCallLogs,
   isAdminRole,
 } from "@/lib/roleUtils";
 import { cn } from "@/lib/cn";
@@ -132,6 +138,7 @@ export default function QuickAccessSidebar({
   const [currentName, setCurrentName] = useState(profileName);
   const [currentRole, setCurrentRole] = useState(profileRole);
   const [currentInitials, setCurrentInitials] = useState(profileInitials);
+  const [accessTick, setAccessTick] = useState(0);
 
   const [hovered, setHovered] = useState(false);
   const isTouch = useTouchDevice();
@@ -150,6 +157,13 @@ export default function QuickAccessSidebar({
 
   useEffect(() => { setHovered(false); setIsMobileOpen(false); }, [pathname]);
   useEffect(() => () => { if (collapseTimer.current) clearTimeout(collapseTimer.current); }, []);
+  useEffect(() => {
+    const onAccessChange = () => setAccessTick((n) => n + 1);
+    window.addEventListener(CRM_PRESALES_ACCESS_CHANGED_EVENT, onAccessChange);
+    return () => {
+      window.removeEventListener(CRM_PRESALES_ACCESS_CHANGED_EVENT, onAccessChange);
+    };
+  }, []);
 
   const filteredSections = useMemo(() => {
     const role = normalizeRole(currentRole || profileRole);
@@ -164,14 +178,24 @@ export default function QuickAccessSidebar({
     const isDesignRole = isTerritoryDesignManager || isDesignManager || isDesigner;
     const isSuperAdmin = role === "SUPER_ADMIN";
     const isHubAdmin = isAdminRole(role) || role === "SALES_ADMIN";
+    const canSeePresales = roleMaySeePresalesModule(role);
 
     return sections
       .filter((section) => {
-        if (activeModuleId && section.id !== activeModuleId) return false;
-        if (section.id === "presales") return isSuperAdmin || isHubAdmin || isPresalesManager || isPresalesExecutive;
+        // Role-locked viewers keep their module even on shared routes (e.g. /create-lead
+        // briefly marked as crm) — otherwise the left menu empties/hides.
+        if (isPresalesManager || isPresalesExecutive) {
+          return section.id === "presales" && canSeePresales;
+        }
         if (isDesignRole) return section.id === "design";
-        if (isPresalesManager || isPresalesExecutive) return section.id === "presales";
-        if (isSalesAdmin || isSalesManager || isSalesExecutive) return section.id === "crm";
+        if (isSalesAdmin || isSalesManager || isSalesExecutive) {
+          if (activeModuleId && section.id !== activeModuleId) return false;
+          return section.id === "crm";
+        }
+        if (activeModuleId && section.id !== activeModuleId) return false;
+        if (section.id === "presales") {
+          return canSeePresales && (isSuperAdmin || isHubAdmin);
+        }
         return true;
       })
       .map((section) => ({
@@ -180,19 +204,27 @@ export default function QuickAccessSidebar({
           if (item.id === "design-create-user") return (normalizeRole(currentRole || profileRole) === "TERRITORY_DESIGN_MANAGER") || (normalizeRole(currentRole || profileRole) === "DESIGN_MANAGER");
           if (item.id === "crm-sales-managers") return isSalesAdmin || isSalesManager;
           if (item.id === "crm-presales-executives") return isPresalesManager;
+          // PM: manage team executives (under Create Lead).
+          if (item.id === "presales-executive-manage") return isPresalesManager;
+          // PM / PE: hide Dashboard from left menu.
+          if ((isPresalesManager || isPresalesExecutive) && item.id === "presales-dashboard") return false;
           if (isSalesExecutive && item.id === "crm-dashboard") return false;
           if ((isSalesExecutive || isPresalesExecutive) && item.id === "crm-import-leads") return false;
           if ((isPresalesManager || isPresalesExecutive) && item.id === "crm-hub-calendar") return false;
           if (isSalesExecutive && item.id === "crm-presales-executives") return false;
           if (isPresalesExecutive && item.id === "crm-sales-managers") return false;
+          if (isPresalesExecutive && item.id === "presales-executive-manage") return false;
           if (item.id === "crm-booking-token") return canAccessBookingTokenDashboard(currentRole || profileRole);
           if (item.id === "crm-insights") return canAccessCrmInsights(currentRole || profileRole);
           if (item.id === "crm-meeting-management") return canAccessMeetingManagement(currentRole || profileRole);
+          if (item.id === "crm-recording-call-logs") {
+            return canAccessRecordingCallLogs(currentRole || profileRole);
+          }
           return true;
         }),
       }))
       .filter((section) => section.items.length > 0);
-  }, [activeModuleId, currentRole, profileRole, sections]);
+  }, [accessTick, activeModuleId, currentRole, profileRole, sections]);
 
   const hideSidebar = Boolean(activeModule) && moduleHydrated && !activeModuleId;
 
@@ -265,9 +297,7 @@ export default function QuickAccessSidebar({
     setLogoutBusy(true);
     try { const t = window.localStorage.getItem(CRM_TOKEN_STORAGE_KEY); if (t) await apiLogout(t); }
     finally {
-      window.localStorage.removeItem(CRM_TOKEN_STORAGE_KEY);
-      window.localStorage.removeItem(CRM_ROLE_STORAGE_KEY);
-      window.localStorage.removeItem(CRM_USER_NAME_STORAGE_KEY);
+      clearCrmSessionStorage();
       clearActiveModule?.();
       redirectToHallwayPortal();
       setLogoutBusy(false);

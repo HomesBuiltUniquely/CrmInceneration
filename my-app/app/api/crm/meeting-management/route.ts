@@ -45,7 +45,7 @@ export async function GET(req: NextRequest) {
       const value = (req.nextUrl.searchParams.get(key) ?? "").trim();
       if (value) url.searchParams.set(key, value);
     }
-    for (const key of ["designerName", "salesName", "branch", "progress"] as const) {
+    for (const key of ["designerName", "salesName", "branch", "progress", "meetingKind"] as const) {
       for (const value of req.nextUrl.searchParams.getAll(key)) {
         const text = value.trim();
         if (text) url.searchParams.append(key, text);

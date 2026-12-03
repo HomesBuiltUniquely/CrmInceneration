@@ -47,9 +47,17 @@ import {
   sortMappingsByNestedPipelineOrder,
 } from "@/lib/complete-task-pipeline";
 import {
+  isPresalesRenovationHandoffSelection,
+  isPresalesRenovationPincodeError,
   isPresalesVerifyHandoffSelection,
+  PRESALES_RENOVATION_PINCODE_REQUIRED_MESSAGE,
   PRESALES_VERIFY_LEAD_REQUIRED_MESSAGE,
 } from "@/lib/presales-milestone-ui";
+import { isLeadApiRequestError } from "@/lib/lead-details-client";
+import {
+  isRenovationCapacityError,
+  NO_RENOVATION_CAPACITY_TOAST,
+} from "@/lib/renovation-capacity";
 import { normalizeStageKey } from "@/lib/milestone-progress";
 import PresalesVerifyPanel, {
   type PresalesSalesExecutiveOption,
@@ -76,6 +84,12 @@ import { REQUIRED_FIELD_HINTS } from "@/lib/required-field-hints";
 import type { CrmLeadType } from "@/lib/leads-filter";
 import { getLeadDetail, getLeadFloorPlanMeta } from "@/lib/lead-details-client";
 import { detailJsonToLead } from "@/lib/lead-detail-mapper";
+import {
+  COMPLETE_TASK_ATTACHMENT_MAX_FILES,
+  COMPLETE_TASK_IMAGE_ACCEPT,
+  formatCompleteTaskFileSize,
+  validateCompleteTaskImageFile,
+} from "@/lib/complete-task-attachments";
 
 function isValidEmail(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
@@ -164,6 +178,7 @@ export type PresalesVerifyFromCompleteTaskPayload = {
   /** Display name of selected sales executive (for activity history). */
   salesExecutiveName?: string;
   note: string;
+  attachmentFiles?: File[];
 };
 
 function verifyHandoffButtonTitle(lead: Lead): string {
@@ -190,6 +205,9 @@ export type PresalesCompleteTaskApiPayload = {
   configuration?: string;
   bookingType?: string;
   possessionDate?: string;
+  /** Required for Data Conversion / Won / Renovation handoff (Hub verify-equivalent). */
+  pincode?: string;
+  attachmentFiles?: File[];
 };
 
 export type CompleteTaskApiPayload = {
@@ -221,6 +239,7 @@ export type CompleteTaskApiPayload = {
   cancelAppointmentIds?: number[];
   /** Existing Hub appointment to update when the user chose Reschedule. */
   rescheduleAppointmentId?: number;
+  attachmentFiles?: File[];
 };
 
 export default function CompleteTaskModal({
@@ -288,6 +307,9 @@ export default function CompleteTaskModal({
   const [status, setStatus] = useState("");
   const [path, setPath] = useState("");
   const [note, setNote] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState<File[]>([]);
+  const [attachmentError, setAttachmentError] = useState("");
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
   const [feedbackMappings, setFeedbackMappings] = useState<SubStatusMapping[]>(
     [],
   );
@@ -405,6 +427,8 @@ export default function CompleteTaskModal({
     setStatus("");
     setPath("");
     setNote("");
+    setPendingAttachments([]);
+    setAttachmentError("");
     setFeedbackMappings([]);
     setShowErrors(false);
     setHubMeetingOpen(false);
@@ -715,6 +739,25 @@ export default function CompleteTaskModal({
               subStageName: "Renovation",
             });
           }
+          // PE/PM: always expose Data Conversion → Won → Assigned for verify handoff.
+          if (
+            presalesMode &&
+            !presalesLeadVerified &&
+            !presalesHandedOff &&
+            !mappings.some((m) =>
+              isPresalesVerifyHandoffSelection({
+                stage: m.stage,
+                category: m.stageCategory,
+                subStage: m.subStageName,
+              }),
+            )
+          ) {
+            mappings.push({
+              stage: "Data Conversion",
+              stageCategory: "Won",
+              subStageName: "Assigned",
+            });
+          }
           setFeedbackMappings(mappings);
           if (presalesMode) {
             const presetSub =
@@ -777,6 +820,8 @@ export default function CompleteTaskModal({
     lead.status,
     open,
     presalesMode,
+    presalesLeadVerified,
+    presalesHandedOff,
     userRole,
   ]);
 
@@ -935,8 +980,37 @@ export default function CompleteTaskModal({
     path.trim() === "Closed Won" &&
     (feedback.trim() === "Booking Done (Booking)" ||
       feedback.trim() === "Token Done");
+  const renovationFeedbackLocked = isRenovationFeedbackLocked(
+    lead.stageBlock?.renovationAssigned,
+    lead.stageBlock?.milestoneStage,
+    lead.stageBlock?.milestoneSubStage,
+    lead.stageBlock?.milestoneStageCategory,
+    lead.stageBlock?.presalesMilestoneStage,
+    lead.stageBlock?.presalesMilestoneSubStage,
+    lead.stageBlock?.presalesMilestoneCategory,
+  );
+  /** Data Conversion / Won / Renovation — Complete Task PUT handoff (never Verify API). */
+  const isPresalesRenovationSelected = Boolean(
+    presalesMode &&
+      !presalesLeadVerified &&
+      !presalesHandedOff &&
+      selectedFeedbackOption &&
+      !renovationFeedbackLocked &&
+      isRenovationFeedbackOptionPath({
+        stage: selectedFeedbackOption.stage,
+        stageCategory: selectedFeedbackOption.stageCategory,
+        subStageName: selectedFeedbackOption.subStageName,
+        presalesMode: true,
+      }) &&
+      isPresalesRenovationHandoffSelection({
+        stage: selectedFeedbackOption.stage,
+        category: selectedFeedbackOption.stageCategory,
+        subStage: selectedFeedbackOption.subStageName,
+        feedbackLabel: feedback,
+      }),
+  );
   const noFollowUpRequired = presalesMode
-    ? isLostCategory(path) || verifyHandoffMode
+    ? isLostCategory(path) || verifyHandoffMode || isPresalesRenovationSelected
     : reasonRequired || isClosedWonCustomer;
 
   const nextCallDateMissing =
@@ -945,7 +1019,9 @@ export default function CompleteTaskModal({
     !noFollowUpRequired &&
     !verifyHandoffMode &&
     nextCallDate.trim().length === 0;
-  const verifyPincodeMissing = verifyHandoffMode && verifyPincode.trim().length === 0;
+  const verifyPincodeMissing =
+    (verifyHandoffMode || isPresalesRenovationSelected) &&
+    verifyPincode.trim().length === 0;
   const resoneMissing = Boolean(
     (onApiComplete || presalesMode) && reasonRequired && lostReason.trim().length === 0,
   );
@@ -1227,8 +1303,12 @@ export default function CompleteTaskModal({
           isMeetingRescheduledSubstage(option.subStageName) ||
           isMeetingRescheduledSubstage(option.label),
       );
+      const keepDrr =
+        isDesignRefinementSchedulingSubstage(fb) ||
+        isDesignRefinementSchedulingSubstage(lead.stageBlock?.milestoneSubStage || "") ||
+        isDesignRefinementSchedulingSubstage(lead.status || "");
       setRescheduleAppointmentId(choice.appointmentId);
-      setFeedback(rescheduleOption?.label || fb);
+      setFeedback(keepDrr ? fb : rescheduleOption?.label || fb);
       setHubMeetingOpen(true);
       setHubMeetingError("");
       setApiError("");
@@ -1285,16 +1365,6 @@ export default function CompleteTaskModal({
       setHubMeetingOpen(false);
     }
   };
-
-  const renovationFeedbackLocked = isRenovationFeedbackLocked(
-    lead.stageBlock?.renovationAssigned,
-    lead.stageBlock?.milestoneStage,
-    lead.stageBlock?.milestoneSubStage,
-    lead.stageBlock?.milestoneStageCategory,
-    lead.stageBlock?.presalesMilestoneStage,
-    lead.stageBlock?.presalesMilestoneSubStage,
-    lead.stageBlock?.presalesMilestoneCategory,
-  );
 
   const handleFeedbackSelect = async (value: string) => {
     const option = feedbackOptions.find((o) => o.label === value);
@@ -1539,6 +1609,8 @@ export default function CompleteTaskModal({
             ? salesExecutiveLabel(selectedExec)
             : undefined,
           note: note.trim(),
+          attachmentFiles:
+            pendingAttachments.length > 0 ? [...pendingAttachments] : undefined,
         });
         onClose();
       } catch (e) {
@@ -1554,6 +1626,12 @@ export default function CompleteTaskModal({
       const substageToSave = selected?.subStageName.trim() || feedback.trim();
       const stageToSave = (selected?.stage ?? status).trim();
       const catToSave = (selected?.stageCategory ?? path).trim();
+      const renovationHandoff = isPresalesRenovationHandoffSelection({
+        stage: stageToSave,
+        category: catToSave,
+        subStage: substageToSave,
+        feedbackLabel: feedback,
+      });
       if (
         !presalesLeadVerified &&
         !presalesHandedOff &&
@@ -1565,6 +1643,11 @@ export default function CompleteTaskModal({
         })
       ) {
         setApiError(PRESALES_VERIFY_LEAD_REQUIRED_MESSAGE);
+        return;
+      }
+      if (renovationHandoff && !verifyPincode.trim()) {
+        setShowErrors(true);
+        setApiError(PRESALES_RENOVATION_PINCODE_REQUIRED_MESSAGE);
         return;
       }
       setApiBusy(true);
@@ -1589,10 +1672,29 @@ export default function CompleteTaskModal({
             needsLeadPropertyGate,
           ),
           possessionDate: (needsLeadPropertyGate || isHoldSubstageSelected) ? modalPossessionDate.trim() : undefined,
+          pincode: renovationHandoff ? verifyPincode.trim() : undefined,
+          attachmentFiles:
+            pendingAttachments.length > 0 ? [...pendingAttachments] : undefined,
         });
         onClose();
       } catch (e) {
-        setApiError(e instanceof Error ? e.message : "Could not save");
+        const message = e instanceof Error ? e.message : "Could not save";
+        if (
+          renovationHandoff &&
+          ((isLeadApiRequestError(e) && e.status === 400) ||
+            isPresalesRenovationPincodeError(message))
+        ) {
+          setShowErrors(true);
+          setApiError(
+            isPresalesRenovationPincodeError(message)
+              ? message
+              : PRESALES_RENOVATION_PINCODE_REQUIRED_MESSAGE,
+          );
+        } else if (renovationHandoff && isRenovationCapacityError(e)) {
+          setApiError(NO_RENOVATION_CAPACITY_TOAST);
+        } else {
+          setApiError(message);
+        }
       } finally {
         setApiBusy(false);
       }
@@ -1629,6 +1731,8 @@ export default function CompleteTaskModal({
           meetingAppointment: undefined,
           cancelAppointmentIds:
             cancelMode && selectedCancelIds.length > 0 ? selectedCancelIds : undefined,
+          attachmentFiles:
+            pendingAttachments.length > 0 ? [...pendingAttachments] : undefined,
         });
         onClose();
       } catch (e) {
@@ -1901,21 +2005,28 @@ export default function CompleteTaskModal({
                     <strong className="font-medium text-[var(--crm-text-secondary)]">
                       Data Conversion
                     </strong>
-                    . Data Conversion Won substages are listed below;{" "}
+                    .{" "}
                     <strong className="font-medium text-[var(--crm-text-secondary)]">
                       Assigned
                     </strong>{" "}
-                    hands off via verify (pincode), not a normal save.
+                    uses Verify Lead (pincode + sales pool).{" "}
+                    <strong className="font-medium text-[var(--crm-text-secondary)]">
+                      Renovation
+                    </strong>{" "}
+                    hands off via Complete Task (pincode; renovation pool assigns owner).
                   </p>
                 ) : null}
                 {presalesDataConversionWonVisible && !presalesOnFreshData ? (
                   <p className="mt-1.5 text-[11px] leading-snug text-[var(--crm-text-muted)]">
-                    Data Conversion Won substages are available. Choose{" "}
+                    Data Conversion Won substages are available.{" "}
                     <strong className="font-medium text-[var(--crm-text-secondary)]">
                       Assigned
                     </strong>{" "}
-                    to open verify and hand off to sales, or pick another Won/Lost
-                    substage to update the milestone.
+                    opens Verify Lead.{" "}
+                    <strong className="font-medium text-[var(--crm-text-secondary)]">
+                      Renovation
+                    </strong>{" "}
+                    saves with pincode and assigns from the renovation pool — no Verify click.
                   </p>
                 ) : null}
               </div>
@@ -1937,6 +2048,26 @@ export default function CompleteTaskModal({
                   salesExecutiveLabel={salesExecutiveLabel}
                   showErrors={showErrors}
                   pincodeMissing={verifyPincodeMissing}
+                />
+              ) : null}
+
+              {isPresalesRenovationSelected && !verifyHandoffMode ? (
+                <PresalesVerifyPanel
+                  mode="renovation"
+                  title="Renovation handoff"
+                  handoffLabel={
+                    feedback.trim() || "Data Conversion → Won → Renovation"
+                  }
+                  description="Pincode required · renovation pool assigns owner · sales stage Fresh Lead"
+                  pincode={verifyPincode}
+                  onPincodeChange={setVerifyPincode}
+                  salesExecutiveId={verifySalesExecutiveId}
+                  onSalesExecutiveIdChange={setVerifySalesExecutiveId}
+                  salesExecutiveOptions={salesExecutiveOptions}
+                  salesExecutiveLabel={salesExecutiveLabel}
+                  showErrors={showErrors}
+                  pincodeMissing={verifyPincodeMissing}
+                  pincodeMissingMessage="Required for Renovation handoff."
                 />
               ) : null}
 
@@ -2092,7 +2223,69 @@ export default function CompleteTaskModal({
               {/* Note */}
               {!scheduleMode ? (
               <div>
-                <FieldLabel required>Note</FieldLabel>
+                <div className="flex items-center justify-between gap-2">
+                  <FieldLabel required>Note</FieldLabel>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 text-[12px] font-semibold text-[var(--crm-accent)] transition-colors hover:bg-[var(--crm-accent)]/10 hover:underline"
+                    onClick={() => attachmentInputRef.current?.click()}
+                    disabled={apiBusy}
+                    aria-label="Add image attachment"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="shrink-0"
+                      aria-hidden
+                    >
+                      <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                    </svg>
+                    Attachment
+                  </button>
+                  <input
+                    ref={attachmentInputRef}
+                    type="file"
+                    accept={COMPLETE_TASK_IMAGE_ACCEPT}
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      const picked = Array.from(e.target.files ?? []);
+                      e.target.value = "";
+                      if (!picked.length) return;
+                      const next = [...pendingAttachments];
+                      const errors: string[] = [];
+                      for (const file of picked) {
+                        if (next.length >= COMPLETE_TASK_ATTACHMENT_MAX_FILES) {
+                          errors.push(
+                            `You can attach at most ${COMPLETE_TASK_ATTACHMENT_MAX_FILES} images.`,
+                          );
+                          break;
+                        }
+                        const err = validateCompleteTaskImageFile(file);
+                        if (err) {
+                          errors.push(`${file.name}: ${err}`);
+                          continue;
+                        }
+                        const dup = next.some(
+                          (f) =>
+                            f.name === file.name &&
+                            f.size === file.size &&
+                            f.lastModified === file.lastModified,
+                        );
+                        if (!dup) next.push(file);
+                      }
+                      setPendingAttachments(next);
+                      setAttachmentError(errors[0] ?? "");
+                    }}
+                  />
+                </div>
                 <Textarea
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
@@ -2104,6 +2297,43 @@ export default function CompleteTaskModal({
                       : "",
                   ].join(" ")}
                 />
+                {pendingAttachments.length > 0 ? (
+                  <ul className="mt-2 space-y-1.5">
+                    {pendingAttachments.map((file, index) => (
+                      <li
+                        key={`${file.name}-${file.lastModified}-${index}`}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--crm-border)] bg-[var(--crm-surface-subtle)] px-3 py-2 text-[12px]"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className="rounded border border-[var(--crm-border)] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[var(--crm-text-muted)]">
+                            IMG
+                          </span>
+                          <span className="truncate font-medium text-[var(--crm-text-primary)]">
+                            {file.name}
+                          </span>
+                          <span className="shrink-0 text-[var(--crm-text-muted)]">
+                            {formatCompleteTaskFileSize(file.size)}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          className="shrink-0 rounded p-1 text-[var(--crm-text-muted)] hover:bg-[var(--crm-surface)] hover:text-red-500"
+                          aria-label={`Remove ${file.name}`}
+                          onClick={() =>
+                            setPendingAttachments((prev) =>
+                              prev.filter((_, i) => i !== index),
+                            )
+                          }
+                        >
+                          ✕
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {attachmentError ? (
+                  <p className="mt-1 text-[12px] text-red-500">{attachmentError}</p>
+                ) : null}
                 {showErrors && noteMissing && (
                   <p className="mt-1 text-[12px] text-red-500">
                     Note is required.

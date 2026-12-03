@@ -26,6 +26,17 @@ export function canAccessMeetingManagement(role: string): boolean {
   return isAdminRole(r) || r === "SALES_ADMIN" || r === "SALES_MANAGER" || r === "SALES_EXECUTIVE";
 }
 
+/** Current designer-feedback note in Meeting details popup. */
+export function canViewDesignerMeetingFeedback(role: string): boolean {
+  const r = normalizeRole(role);
+  return r === "SUPER_ADMIN" || r === "SALES_ADMIN" || r === "SALES_MANAGER";
+}
+
+/** Feedback history rows (`FEEDBACK` / `MEETING_FEEDBACK_DESIGNER`) — Super Admin only. */
+export function canViewDesignerMeetingFeedbackHistory(role: string): boolean {
+  return normalizeRole(role) === "SUPER_ADMIN";
+}
+
 /** Easebuzz payment-link / online payment — available to all roles. */
 export function canUsePaymentLinkIntegration(_role: string): boolean {
   return true;
@@ -48,9 +59,10 @@ export function canUseBookingTokenGlobalSearch(role: string): boolean {
 }
 
 /**
- * CRM Insights — org leads only (not SE / presales / design).
- * - SUPER_ADMIN / ADMIN / SALES_ADMIN: branch + all salespeople
- * - SALES_MANAGER: own team executives only
+ * CRM Insights — Hub already allows these roles.
+ * - SUPER_ADMIN / ADMIN / SALES_ADMIN: full filters
+ * - SALES_MANAGER: own team
+ * - SALES_EXECUTIVE: self only
  */
 export function canAccessCrmInsights(role: string): boolean {
   const r = normalizeRole(role);
@@ -58,7 +70,31 @@ export function canAccessCrmInsights(role: string): boolean {
     isAdminRole(r) ||
     r === "SALES_ADMIN" ||
     r === "SALES_MANAGER" ||
+    r === "MANAGER" ||
+    r === "SALES_EXECUTIVE"
+  );
+}
+
+/** People picker (manager / executive). SE has no people expansion. */
+export function canUseInsightsPeopleFilters(role: string): boolean {
+  const r = normalizeRole(role);
+  return (
+    canUseInsightsOrgFilters(r) ||
+    r === "SALES_MANAGER" ||
     r === "MANAGER"
+  );
+}
+
+/**
+ * Recording & Call Logs (mobile Summary parity) — sales + presales hierarchy + admin.
+ */
+export function canAccessRecordingCallLogs(role: string): boolean {
+  const r = normalizeRole(role);
+  return (
+    isAdminRole(r) ||
+    isSalesRole(r) ||
+    isPresalesRole(r) ||
+    r === "SALES_ADMIN"
   );
 }
 
@@ -88,6 +124,42 @@ export function canUseNewLeadDetailUi(
   const r = normalizeRole(role);
   if (isPresalesRole(r)) return false;
   return isSalesRole(r) || isAdminRole(r);
+}
+
+/**
+ * Customer quote link open-count — frontline signal for follow-up.
+ * Visible to all Hub CRM roles (sales, admin, TDM, presales).
+ */
+export function canViewCustomerQuoteOpenCount(role: string): boolean {
+  const r = normalizeRole(role);
+  return (
+    isAdminRole(r) ||
+    isSalesRole(r) ||
+    isPresalesRole(r) ||
+    r === "TERRITORY_DESIGN_MANAGER" ||
+    r === "DESIGN_MANAGER"
+  );
+}
+
+/**
+ * Which quote versions were emailed to the customer — audit / management view.
+ * SUPER_ADMIN, ADMIN, SALES_ADMIN, SALES_MANAGER, TERRITORY_DESIGN_MANAGER.
+ */
+export function canViewCustomerQuoteVersionsSent(role: string): boolean {
+  const r = normalizeRole(role);
+  return (
+    r === "SUPER_ADMIN" ||
+    r === "ADMIN" ||
+    r === "SALES_ADMIN" ||
+    r === "SALES_MANAGER" ||
+    r === "TERRITORY_DESIGN_MANAGER" ||
+    r === "DESIGN_MANAGER"
+  );
+}
+
+/** @deprecated Prefer {@link canViewCustomerQuoteOpenCount} / {@link canViewCustomerQuoteVersionsSent}. */
+export function canViewQuoteEngagementMetrics(role: string): boolean {
+  return canViewCustomerQuoteVersionsSent(role);
 }
 
 /** Hub `GET /v1/Leads/crm-pipeline?role=` value for the signed-in viewer. */

@@ -1,4 +1,11 @@
 import type { BookingPaymentKind } from "@/lib/booking-done-payment-rules";
+import {
+  filesToPaymentProofJson,
+  isPaymentMultipartParseError,
+  paymentProofUploadErrorMessage,
+  resolvePaymentFallbackFetchPath,
+  type PaymentProofUploadErrorBody,
+} from "@/lib/booking-payment-proof-upload";
 import type { CrmLeadType } from "@/lib/leads-filter";
 import { getCrmAuthHeaders } from "@/lib/crm-client-auth";
 
@@ -87,6 +94,12 @@ export type BookingTokenDeal = {
   customerName: string;
   customerPhone?: string;
   dealValue: number;
+  /** Full project value when listingType is token; null on booking rows. */
+  tokenAmount?: number | null;
+  /** Full project value when listingType is booking; null on token rows. */
+  bookingAmount?: number | null;
+  /** Alias of full project value (same as dealValue). */
+  quoteAmount?: number | null;
   preBookingAmount: number;
   tenPercentAmount?: number | null;
   remainingAmount?: number | null;
@@ -104,6 +117,15 @@ export type BookingTokenDeal = {
   submittedAt: string;
   /** Calendar booking date (`YYYY-MM-DD`). */
   bookingDate?: string;
+  /** Old-lead recognition backfill / Hub-resolved listing dates. */
+  tokenTakenDate?: string | null;
+  tokenPaidDate?: string | null;
+  bookingDoneDate?: string | null;
+  tenPercentPaidDate?: string | null;
+  tokenRecognitionDate?: string | null;
+  bookingRecognitionDate?: string | null;
+  listingDate?: string | null;
+  dateSource?: string | null;
   createdAt?: string;
   designerName?: string | null;
   cancelledByName?: string | null;
@@ -175,6 +197,69 @@ function parseApiError(text: string, fallback: string): string {
   return fallback;
 }
 
+function asTrimmedId(value: unknown): string | null {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+/** Hub/BFF may put the open deal id on several keys when create is rejected. */
+export function extractBookingDoneExistingRecordId(
+  json: Record<string, unknown> | null | undefined,
+): string | null {
+  if (!json) return null;
+  const direct = [
+    json.recordId,
+    json.existingRecordId,
+    json.bookingTokenRecordId,
+    json.dealId,
+    json.id,
+  ];
+  for (const value of direct) {
+    const id = asTrimmedId(value);
+    if (id) return id;
+  }
+  for (const key of ["record", "existingRecord", "deal", "data"] as const) {
+    const nested = json[key];
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      const id = asTrimmedId((nested as Record<string, unknown>).id);
+      if (id) return id;
+    }
+  }
+  return null;
+}
+
+export class BookingDoneApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly existingRecordId: string | null;
+
+  constructor(
+    message: string,
+    status: number,
+    opts?: { code?: string; existingRecordId?: string | null },
+  ) {
+    super(message);
+    this.name = "BookingDoneApiError";
+    this.status = status;
+    this.code = opts?.code;
+    this.existingRecordId = opts?.existingRecordId?.trim() || null;
+  }
+}
+
+/** Second Booking Done for same lead — open existing deal; do not POST create again. */
+export function isBookingAlreadyExistsError(err: unknown): err is BookingDoneApiError {
+  if (!(err instanceof BookingDoneApiError)) return false;
+  if (err.status !== 400 && err.status !== 409) return false;
+  if (err.existingRecordId) return true;
+  if (err.code && /already.?exist|duplicate|EXISTING|DEAL_EXISTS/i.test(err.code)) {
+    return true;
+  }
+  return /already\s+exists|already\s+have|duplicate|existing\s+deal|use\s+(pay|convert)|open\s+existing/i.test(
+    err.message,
+  );
+}
+
 export async function submitBookingDone(
   leadType: CrmLeadType,
   leadId: string,
@@ -201,7 +286,24 @@ export async function submitBookingDone(
   });
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(parseApiError(text, "Unable to submit Booking Done record."));
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      parsed = text.trim() ? (JSON.parse(text) as Record<string, unknown>) : null;
+    } catch {
+      parsed = null;
+    }
+    const code =
+      (typeof parsed?.code === "string" && parsed.code.trim()) ||
+      (typeof parsed?.errorCode === "string" && parsed.errorCode.trim()) ||
+      undefined;
+    throw new BookingDoneApiError(
+      parseApiError(text, "Unable to submit Booking Done record."),
+      res.status,
+      {
+        code,
+        existingRecordId: extractBookingDoneExistingRecordId(parsed),
+      },
+    );
   }
   return JSON.parse(text) as BookingTokenRecord;
 }
@@ -282,6 +384,77 @@ export async function saveBookingTokenRecognition(
 
 const MAX_PAYMENT_PROOFS = 10;
 
+function paymentProofsJsonBffPath(
+  leadType: CrmLeadType,
+  leadId: string,
+  recordId: string,
+): string {
+  return `${bookingDoneBffPath(leadType, leadId)}/${encodeURIComponent(recordId)}/payment-proofs/json`;
+}
+
+function paymentProofsMultipartBffPath(
+  leadType: CrmLeadType,
+  leadId: string,
+  recordId: string,
+): string {
+  return `${bookingDoneBffPath(leadType, leadId)}/${encodeURIComponent(recordId)}/payment-proofs`;
+}
+
+async function postBookingPaymentProofsJson(
+  path: string,
+  files: Awaited<ReturnType<typeof filesToPaymentProofJson>>,
+): Promise<{ res: Response; text: string; data: PaymentProofUploadErrorBody }> {
+  const res = await fetch(path, {
+    method: "POST",
+    credentials: "include",
+    headers: getCrmAuthHeaders({
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    }),
+    body: JSON.stringify({ files }),
+    cache: "no-store",
+  });
+  const text = await res.text();
+  let data: PaymentProofUploadErrorBody = {};
+  try {
+    data = JSON.parse(text) as PaymentProofUploadErrorBody;
+  } catch {
+    data = {};
+  }
+  return { res, text, data };
+}
+
+async function postBookingPaymentProofsMultipart(
+  leadType: CrmLeadType,
+  leadId: string,
+  recordId: string,
+  files: File[],
+): Promise<{ res: Response; text: string; data: PaymentProofUploadErrorBody }> {
+  const form = new FormData();
+  for (const file of files) {
+    form.append("files", file, file.name);
+  }
+  const res = await fetch(paymentProofsMultipartBffPath(leadType, leadId, recordId), {
+    method: "POST",
+    credentials: "include",
+    headers: getCrmAuthHeaders(),
+    body: form,
+    cache: "no-store",
+  });
+  const text = await res.text();
+  let data: PaymentProofUploadErrorBody = {};
+  try {
+    data = JSON.parse(text) as PaymentProofUploadErrorBody;
+  } catch {
+    data = {};
+  }
+  return { res, text, data };
+}
+
+/**
+ * `POST .../payment-proofs/json` (preferred). Avoids Tomcat multipart parse 400s via Vercel.
+ * Falls back to legacy multipart once if JSON route is missing; on MultipartException retries JSON via `fallbackPath`.
+ */
 export async function uploadBookingPaymentProofs(
   leadType: CrmLeadType,
   leadId: string,
@@ -293,24 +466,40 @@ export async function uploadBookingPaymentProofs(
   }
 
   const batch = files.slice(0, MAX_PAYMENT_PROOFS);
-  const form = new FormData();
-  for (const file of batch) {
-    form.append("files", file, file.name);
+  const defaultJsonPath = paymentProofsJsonBffPath(leadType, leadId, recordId);
+  const proofFiles = await filesToPaymentProofJson(batch);
+
+  let { res, text, data } = await postBookingPaymentProofsJson(defaultJsonPath, proofFiles);
+
+  if (!res.ok && (res.status === 404 || res.status === 405)) {
+    const multipart = await postBookingPaymentProofsMultipart(
+      leadType,
+      leadId,
+      recordId,
+      batch,
+    );
+    const multipartMessage = paymentProofUploadErrorMessage(multipart.data, multipart.text);
+    if (
+      !multipart.res.ok &&
+      isPaymentMultipartParseError(multipartMessage, multipart.data.type)
+    ) {
+      const retryPath = resolvePaymentFallbackFetchPath(
+        multipart.data.fallbackPath,
+        defaultJsonPath,
+      );
+      ({ res, text, data } = await postBookingPaymentProofsJson(retryPath, proofFiles));
+    } else {
+      res = multipart.res;
+      text = multipart.text;
+      data = multipart.data;
+    }
   }
 
-  const res = await fetch(
-    `${bookingDoneBffPath(leadType, leadId)}/${encodeURIComponent(recordId)}/payment-proofs`,
-    {
-      method: "POST",
-      credentials: "include",
-      headers: getCrmAuthHeaders(),
-      body: form,
-      cache: "no-store",
-    },
-  );
-  const text = await res.text();
   if (!res.ok) {
-    throw new Error(parseApiError(text, "Unable to upload payment proofs."));
+    throw new Error(
+      paymentProofUploadErrorMessage(data, text) ||
+        parseApiError(text, "Unable to upload payment proofs."),
+    );
   }
   const parsed = JSON.parse(text) as { uploadedCount?: number };
   return {
@@ -327,9 +516,11 @@ export async function fetchBookingTokenDeals(opts?: {
   listingType?: "token" | "booking" | "cancel";
   /** Preset: previous_month | 3m | 6m | 1y */
   dateRange?: string;
-  /** ISO instant — filter by handoff / createdAt (inclusive); custom range wins over dateRange */
+  /** ISO instant — filter by selected dateMode window (inclusive); custom range wins over dateRange */
   submittedFrom?: string;
   submittedTo?: string;
+  /** recognition (booking date) | punch (createdAt). Default Hub = recognition. */
+  dateMode?: "recognition" | "punch";
   submittedByRole?: string;
   assignee?: string;
   /** Manager + all SEs under them (active and inactive). Hub expands — do not FE-expand. */
@@ -353,6 +544,9 @@ export async function fetchBookingTokenDeals(opts?: {
   }
   if (opts?.submittedTo) {
     params.set("submittedTo", opts.submittedTo);
+  }
+  if (opts?.dateMode) {
+    params.set("dateMode", opts.dateMode);
   }
   if (opts?.submittedByRole) {
     params.set("submittedByRole", opts.submittedByRole);

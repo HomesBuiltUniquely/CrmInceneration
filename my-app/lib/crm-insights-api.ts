@@ -317,8 +317,16 @@ export type WeightedPipelineCard = PerformanceMoneyCard & {
 };
 
 export type ConversionCard = {
-  cardKey: "leadToMeeting" | "meetingToBooking";
+  cardKey: "leadToMeeting" | "meetingToBooking" | "conversion";
   title: string;
+  /** Hub `displayTitle` when present (e.g. LEAD → MEETING CONV %). */
+  displayTitle?: string;
+  /**
+   * Hub primary metric scope. `window_total` = full date-range cohort (new+old).
+   * Big % on the default TOTAL face must use `valuePercent` — do not recompute.
+   */
+  primaryScope?: "window_total" | string;
+  /** Window-total % (new+old) — do not recompute on FE. */
   valuePercent: number;
   targetPercent: number;
   variancePercent: number;
@@ -326,6 +334,91 @@ export type ConversionCard = {
   trend: InsightsTrend;
   status: InsightsCardStatus;
   tone: InsightsTone;
+  /** Hub formula numerator (successful / bookings / closed) — total. */
+  numerator?: number;
+  /** Hub formula denominator (scheduled / meetings / leads) — total. */
+  denominator?: number;
+  /** Hub-ready total count text e.g. `112 / 200` — do not recompute. */
+  countLabel?: string;
+  /**
+   * Hub funnel prose e.g. `112 successful from 200 scheduled`.
+   * Prefer over `countLabel` on the TOTAL face — do not invent on FE.
+   */
+  countDetail?: string;
+  /**
+   * Conversion card only — Hub `5 closed from 109 meetings`
+   * (closed set always reached meeting).
+   */
+  meetingToClosedLabel?: string;
+  formula?: string;
+  /** New-face numerator (Hub). */
+  numeratorNew?: number;
+  /** New-face denominator (Hub). */
+  denominatorNew?: number;
+  /** Old-face numerator (Hub). */
+  numeratorOld?: number;
+  /** Old-face denominator (Hub). */
+  denominatorOld?: number;
+};
+
+/** Lead → Meeting: Pre-10 Successful ÷ Pre-10 Scheduled (DRR excluded). */
+export type LeadToMeetingCard = ConversionCard & {
+  cardKey: "leadToMeeting";
+  /** Compat: scheduled count (Pre-10). */
+  meetingCount: number;
+  /** Compat: often unused after scheduled/successful metric. */
+  leadCount?: number;
+  successfulCount: number;
+  scheduledCount: number;
+  successfulTotal?: number;
+  successfulNew?: number;
+  successfulOld?: number;
+  scheduledTotal?: number;
+  scheduledNew?: number;
+  scheduledOld?: number;
+  /** e.g. `200 scheduled · 150 new · 50 old` */
+  scheduledLabel?: string;
+  /** e.g. `112 successful · 90 new · 22 old` */
+  successfulLabel?: string;
+  metric?: "pre10_scheduled_to_successful" | string;
+  excludesDrr?: boolean;
+};
+
+/** Shared window-total funnel labels from Hub `performanceCards.counts.funnel`. */
+export type PerformanceFunnelCounts = {
+  leads: number;
+  meetings: number;
+  /** Pre-10 scheduled (alias of meetings when Hub sends scheduled*). */
+  scheduled?: number;
+  scheduledNew?: number;
+  scheduledOld?: number;
+  /** Pre-10 Meeting Successful. */
+  successful?: number;
+  successfulNew?: number;
+  successfulOld?: number;
+  bookings: number;
+  closedWon: number;
+  leadToMeetingLabel?: string;
+  meetingToBookingLabel?: string;
+  conversionLabel?: string;
+  meetingToClosedLabel?: string;
+};
+
+export type TotalLeadsCard = {
+  cardKey: "totalLeads";
+  title: string;
+  displayTitle?: string;
+  /** Total leads = new + old (Hub). */
+  value: number;
+  leadCount?: number;
+  newCount: number;
+  oldCount: number;
+  variancePercent?: number;
+  varianceLabel?: string;
+  trend?: InsightsTrend;
+  status?: InsightsCardStatus;
+  tone?: InsightsTone;
+  progressRatio?: number | null;
 };
 
 export type PerformanceCards = {
@@ -334,12 +427,36 @@ export type PerformanceCards = {
     leadToMeetingPercent: number;
     meetingToBookingPercent: number;
   };
-  counts: { leads: number; meetings: number; bookings: number };
+  counts: {
+    leads: number;
+    leadsNew?: number;
+    leadsOld?: number;
+    /** Alias of Pre-10 scheduled (compat). */
+    meetings: number;
+    meetingsNew?: number;
+    meetingsOld?: number;
+    scheduled?: number;
+    scheduledNew?: number;
+    scheduledOld?: number;
+    successful?: number;
+    successfulNew?: number;
+    successfulOld?: number;
+    bookings: number;
+    bookingsNew?: number;
+    bookingsOld?: number;
+    closedWon?: number;
+    closedWonNew?: number;
+    closedWonOld?: number;
+    /** Hub funnel labels — prefer for TOTAL-face count lines. */
+    funnel?: PerformanceFunnelCounts;
+  };
   cards: {
     bookingValue: BookingValueCard;
     weightedPipeline: WeightedPipelineCard;
-    leadToMeeting: ConversionCard & { leadCount: number; meetingCount: number };
+    totalLeads: TotalLeadsCard;
+    leadToMeeting: LeadToMeetingCard;
     meetingToBooking: ConversionCard & { meetingCount: number; bookingCount: number };
+    conversion: ConversionCard & { leadCount: number; closedCount: number };
   };
 };
 
@@ -1250,6 +1367,24 @@ export function buildInsightsPerformanceCardsSearchParams(
 
 /* ── Fetch ────────────────────────────────────────────────────────────── */
 
+export class InsightsApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "InsightsApiError";
+    this.status = status;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+export function isInsightsForbiddenError(err: unknown): boolean {
+  if (err instanceof InsightsApiError && (err.status === 403 || err.status === 401)) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /forbidden|access denied|not allowed|no access/i.test(msg);
+}
+
 async function readJson<T>(res: Response, fallback: string): Promise<T> {
   const text = await res.text();
   let json: unknown = null;
@@ -1266,7 +1401,10 @@ async function readJson<T>(res: Response, fallback: string): Promise<T> {
     const fromBody = [body?.userMessage, body?.error, body?.message]
       .map((v) => (typeof v === "string" ? v.trim() : ""))
       .find((v) => v.length > 0);
-    throw new Error(fromBody || fallback);
+    const message =
+      fromBody ||
+      (res.status === 403 ? "Access forbidden for Insights." : fallback);
+    throw new InsightsApiError(message, res.status);
   }
   return json as T;
 }
@@ -1276,6 +1414,8 @@ function asArray<T>(value: unknown): T[] {
 }
 
 function asNum(value: unknown, fallback = 0): number {
+  // null/"" must use fallback — Number(null) === 0 and would hide real totals.
+  if (value == null || value === "") return fallback;
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
 }
@@ -1533,6 +1673,11 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       ? cards.weightedPipeline
       : {}
   ) as Record<string, unknown>;
+  const totalLeadsCard = (
+    cards.totalLeads && typeof cards.totalLeads === "object"
+      ? cards.totalLeads
+      : {}
+  ) as Record<string, unknown>;
   const leadToMeeting = (
     cards.leadToMeeting && typeof cards.leadToMeeting === "object"
       ? cards.leadToMeeting
@@ -1543,6 +1688,13 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       ? cards.meetingToBooking
       : {}
   ) as Record<string, unknown>;
+  const conversionCardPresent =
+    cards.conversion != null &&
+    typeof cards.conversion === "object" &&
+    Object.keys(cards.conversion as object).length > 0;
+  const conversion = (
+    conversionCardPresent ? cards.conversion : {}
+  ) as Record<string, unknown>;
 
   const bookingTargetInr = asNum(targets.bookingValueInr, asNum(booking.targetInr, 30_000_000));
   const leadTarget = asNum(
@@ -1550,9 +1702,352 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
     asNum(leadToMeeting.targetPercent, 75),
   );
   const meetingTarget = asNum(
-    targets.meetingToBookingPercent,
+    targets.meetingToBookingTargetPercent ?? targets.meetingToBookingPercent,
     asNum(meetingToBooking.targetPercent, 40),
   );
+
+  const leadMeetingParsedEarly = parseHubCountPair(
+    leadToMeeting.countLabel ?? leadToMeeting.count_label,
+  );
+  const meetingBookingParsedEarly = parseHubCountPair(
+    meetingToBooking.countLabel ?? meetingToBooking.count_label,
+  );
+  const conversionParsedEarly = parseHubCountPair(
+    conversion.countLabel ?? conversion.count_label,
+  );
+
+  const leadsCount = asNum(
+    counts.leads,
+    asNum(
+      totalLeadsCard.value,
+      asNum(
+        totalLeadsCard.leadCount,
+        asNum(
+          conversion.leadCount,
+          asNum(conversionParsedEarly?.den, 0),
+        ),
+      ),
+    ),
+  );
+  // Pre-10 scheduled is the Lead→Meeting denominator and Meeting→Booking denominator.
+  const scheduledCount = asNum(
+    counts.scheduled,
+    asNum(
+      leadToMeeting.scheduledCount,
+      asNum(
+        leadToMeeting.scheduledTotal,
+        asNum(
+          leadToMeeting.denominator,
+          asNum(
+            counts.meetings,
+            asNum(
+              leadToMeeting.meetingCount,
+              asNum(
+                meetingToBooking.meetingCount,
+                asNum(leadMeetingParsedEarly?.den, meetingBookingParsedEarly?.den ?? 0),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  const successfulCount = asNum(
+    counts.successful,
+    asNum(
+      leadToMeeting.successfulCount,
+      asNum(
+        leadToMeeting.successfulTotal,
+        asNum(
+          leadToMeeting.numerator,
+          asNum(leadMeetingParsedEarly?.num, 0),
+        ),
+      ),
+    ),
+  );
+  // `meetings*` stays as scheduled alias for Meeting→Booking + older callers.
+  const meetingsCount = asNum(counts.meetings, scheduledCount);
+  const bookingsCount = asNum(
+    counts.bookings,
+    asNum(meetingToBooking.bookingCount, meetingBookingParsedEarly?.num ?? 0),
+  );
+  const closedWonCount = asNum(
+    counts.closedWon ?? counts.closed_won,
+    asNum(
+      conversion.closedCount,
+      asNum(conversion.numerator, conversionParsedEarly?.num ?? 0),
+    ),
+  );
+
+  /**
+   * Resolve New/Old splits.
+   * Hub may omit `*New` while still sending overall totals for the month —
+   * those overall counts are the New cohort (not Total face). Derive:
+   *   new = explicit new ?? (total - old) ?? total
+   *   old = explicit old ?? (total - new) ?? 0
+   */
+  const leadsSplit = resolveNewOldCount({
+    total: leadsCount,
+    explicitNew: firstPresentNum(
+      counts.leadsNew,
+      counts.leads_new,
+      totalLeadsCard.newCount,
+      totalLeadsCard.new_count,
+      readNestedFaceCount(totalLeadsCard, "value", "new"),
+    ),
+    explicitOld: firstPresentNum(
+      counts.leadsOld,
+      counts.leads_old,
+      totalLeadsCard.oldCount,
+      totalLeadsCard.old_count,
+      readNestedFaceCount(totalLeadsCard, "value", "old"),
+    ),
+  });
+  const leadsNew = leadsSplit.newCount;
+  const leadsOld = leadsSplit.oldCount;
+
+  const scheduledSplit = resolveNewOldCount({
+    total: scheduledCount,
+    explicitNew: firstPresentNum(
+      counts.scheduledNew,
+      counts.scheduled_new,
+      counts.meetingsNew,
+      counts.meetings_new,
+      leadToMeeting.scheduledNew,
+      leadToMeeting.denominatorNew,
+      meetingToBooking.denominatorNew,
+      readNestedFaceCount(leadToMeeting, "scheduled", "new"),
+      readNestedFaceCount(leadToMeeting, "denominator", "new"),
+      readNestedFaceCount(meetingToBooking, "denominator", "new"),
+    ),
+    explicitOld: firstPresentNum(
+      counts.scheduledOld,
+      counts.scheduled_old,
+      counts.meetingsOld,
+      counts.meetings_old,
+      leadToMeeting.scheduledOld,
+      leadToMeeting.denominatorOld,
+      meetingToBooking.denominatorOld,
+      readNestedFaceCount(leadToMeeting, "scheduled", "old"),
+      readNestedFaceCount(leadToMeeting, "denominator", "old"),
+      readNestedFaceCount(meetingToBooking, "denominator", "old"),
+    ),
+  });
+  const scheduledNew = scheduledSplit.newCount;
+  const scheduledOld = scheduledSplit.oldCount;
+  const meetingsNew = scheduledNew;
+  const meetingsOld = scheduledOld;
+
+  const successfulSplit = resolveNewOldCount({
+    total: successfulCount,
+    explicitNew: firstPresentNum(
+      counts.successfulNew,
+      counts.successful_new,
+      leadToMeeting.successfulNew,
+      leadToMeeting.numeratorNew,
+      readNestedFaceCount(leadToMeeting, "successful", "new"),
+      readNestedFaceCount(leadToMeeting, "numerator", "new"),
+    ),
+    explicitOld: firstPresentNum(
+      counts.successfulOld,
+      counts.successful_old,
+      leadToMeeting.successfulOld,
+      leadToMeeting.numeratorOld,
+      readNestedFaceCount(leadToMeeting, "successful", "old"),
+      readNestedFaceCount(leadToMeeting, "numerator", "old"),
+    ),
+  });
+  const successfulNew = successfulSplit.newCount;
+  const successfulOld = successfulSplit.oldCount;
+
+  const bookingsSplit = resolveNewOldCount({
+    total: bookingsCount,
+    explicitNew: firstPresentNum(
+      counts.bookingsNew,
+      counts.bookings_new,
+      meetingToBooking.numeratorNew,
+      meetingToBooking.bookingCountNew,
+      readNestedFaceCount(meetingToBooking, "numerator", "new"),
+    ),
+    explicitOld: firstPresentNum(
+      counts.bookingsOld,
+      counts.bookings_old,
+      meetingToBooking.numeratorOld,
+      meetingToBooking.bookingCountOld,
+      readNestedFaceCount(meetingToBooking, "numerator", "old"),
+    ),
+  });
+  const bookingsNew = bookingsSplit.newCount;
+  const bookingsOld = bookingsSplit.oldCount;
+
+  const closedWonSplit = resolveNewOldCount({
+    total: closedWonCount,
+    explicitNew: firstPresentNum(
+      counts.closedWonNew,
+      counts.closed_won_new,
+      conversion.numeratorNew,
+      conversion.closedCountNew,
+      readSegmentCount(conversion, "numerator", "new"),
+      readNestedFaceCount(conversion, "numerator", "new"),
+    ),
+    explicitOld: firstPresentNum(
+      counts.closedWonOld,
+      counts.closed_won_old,
+      conversion.numeratorOld,
+      conversion.closedCountOld,
+      readSegmentCount(conversion, "numerator", "old"),
+      readNestedFaceCount(conversion, "numerator", "old"),
+    ),
+  });
+  const closedWonNew = closedWonSplit.newCount;
+  const closedWonOld = closedWonSplit.oldCount;
+
+  const leadMeetingNum = asNum(
+    leadToMeeting.numerator,
+    asNum(leadToMeeting.successfulCount, asNum(successfulCount, leadMeetingParsedEarly?.num ?? 0)),
+  );
+  const leadMeetingDen = asNum(
+    leadToMeeting.denominator,
+    asNum(
+      leadToMeeting.scheduledCount,
+      asNum(scheduledCount, leadMeetingParsedEarly?.den ?? 0),
+    ),
+  );
+  const meetingBookingNum = asNum(
+    meetingToBooking.numerator,
+    asNum(
+      meetingToBooking.bookingCount,
+      asNum(bookingsCount, meetingBookingParsedEarly?.num ?? 0),
+    ),
+  );
+  const meetingBookingDen = asNum(
+    meetingToBooking.denominator,
+    asNum(
+      meetingToBooking.meetingCount,
+      asNum(meetingsCount, meetingBookingParsedEarly?.den ?? 0),
+    ),
+  );
+  const conversionNum = asNum(
+    conversion.numerator,
+    asNum(
+      conversion.closedCount,
+      asNum(closedWonCount, conversionParsedEarly?.num ?? 0),
+    ),
+  );
+  const conversionDen = asNum(
+    conversion.denominator,
+    asNum(
+      conversion.leadCount,
+      asNum(leadsCount, conversionParsedEarly?.den ?? 0),
+    ),
+  );
+
+  // Prefer explicit *New; skip placeholder 0 when period totals exist (New = month total).
+  const leadMeetingNumNew = preferPositiveOrFallback(
+    firstPresentNum(
+      leadToMeeting.successfulNew,
+      leadToMeeting.numeratorNew,
+      readNestedFaceCount(leadToMeeting, "successful", "new"),
+      readNestedFaceCount(leadToMeeting, "numerator", "new"),
+    ),
+    successfulNew > 0 ? successfulNew : leadMeetingNum,
+  );
+  const leadMeetingDenNew = preferPositiveOrFallback(
+    firstPresentNum(
+      leadToMeeting.scheduledNew,
+      leadToMeeting.denominatorNew,
+      readNestedFaceCount(leadToMeeting, "scheduled", "new"),
+      readNestedFaceCount(leadToMeeting, "denominator", "new"),
+    ),
+    scheduledNew > 0 ? scheduledNew : leadMeetingDen,
+  );
+  const leadMeetingNumOld = asNum(
+    firstPresentNum(
+      leadToMeeting.successfulOld,
+      leadToMeeting.numeratorOld,
+      readNestedFaceCount(leadToMeeting, "successful", "old"),
+      readNestedFaceCount(leadToMeeting, "numerator", "old"),
+    ),
+    successfulOld,
+  );
+  const leadMeetingDenOld = asNum(
+    firstPresentNum(
+      leadToMeeting.scheduledOld,
+      leadToMeeting.denominatorOld,
+      readNestedFaceCount(leadToMeeting, "scheduled", "old"),
+      readNestedFaceCount(leadToMeeting, "denominator", "old"),
+    ),
+    scheduledOld,
+  );
+
+  const meetingBookingNumNew = preferPositiveOrFallback(
+    firstPresentNum(
+      meetingToBooking.numeratorNew,
+      readNestedFaceCount(meetingToBooking, "numerator", "new"),
+    ),
+    bookingsNew > 0 ? bookingsNew : meetingBookingNum,
+  );
+  const meetingBookingDenNew = preferPositiveOrFallback(
+    firstPresentNum(
+      meetingToBooking.denominatorNew,
+      readNestedFaceCount(meetingToBooking, "denominator", "new"),
+    ),
+    meetingsNew > 0 ? meetingsNew : meetingBookingDen,
+  );
+  const meetingBookingNumOld = asNum(
+    firstPresentNum(
+      meetingToBooking.numeratorOld,
+      readNestedFaceCount(meetingToBooking, "numerator", "old"),
+    ),
+    bookingsOld,
+  );
+  const meetingBookingDenOld = asNum(
+    firstPresentNum(
+      meetingToBooking.denominatorOld,
+      readNestedFaceCount(meetingToBooking, "denominator", "old"),
+    ),
+    meetingsOld,
+  );
+
+  const conversionNumNew = preferPositiveOrFallback(
+    firstPresentNum(
+      conversion.numeratorNew,
+      readSegmentCount(conversion, "numerator", "new"),
+      readNestedFaceCount(conversion, "numerator", "new"),
+    ),
+    closedWonNew > 0 ? closedWonNew : conversionNum,
+  );
+  const conversionDenNew = preferPositiveOrFallback(
+    firstPresentNum(
+      conversion.denominatorNew,
+      readSegmentCount(conversion, "denominator", "new"),
+      readNestedFaceCount(conversion, "denominator", "new"),
+    ),
+    leadsNew > 0 ? leadsNew : conversionDen,
+  );
+  const conversionNumOld = asNum(
+    firstPresentNum(
+      conversion.numeratorOld,
+      readSegmentCount(conversion, "numerator", "old"),
+      readNestedFaceCount(conversion, "numerator", "old"),
+    ),
+    closedWonOld,
+  );
+  const conversionDenOld = asNum(
+    firstPresentNum(
+      conversion.denominatorOld,
+      readSegmentCount(conversion, "denominator", "old"),
+      readNestedFaceCount(conversion, "denominator", "old"),
+    ),
+    leadsOld,
+  );
+
+  const totalLeadsValue = asNum(
+    totalLeadsCard.value,
+    asNum(totalLeadsCard.leadCount, leadsCount),
+  );
+  const totalLeadsNew = leadsNew;
+  const totalLeadsOld = leadsOld;
 
   return {
     targets: {
@@ -1561,9 +2056,42 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       meetingToBookingPercent: meetingTarget,
     },
     counts: {
-      leads: asNum(counts.leads, asNum(leadToMeeting.leadCount)),
-      meetings: asNum(counts.meetings, asNum(leadToMeeting.meetingCount)),
-      bookings: asNum(counts.bookings, asNum(meetingToBooking.bookingCount)),
+      leads: leadsCount,
+      leadsNew,
+      leadsOld,
+      meetings: meetingsCount,
+      meetingsNew,
+      meetingsOld,
+      scheduled: scheduledCount,
+      scheduledNew,
+      scheduledOld,
+      successful: successfulCount,
+      successfulNew,
+      successfulOld,
+      bookings: bookingsCount,
+      bookingsNew,
+      bookingsOld,
+      closedWon: closedWonCount,
+      closedWonNew,
+      closedWonOld,
+      funnel: normalizePerformanceFunnel(
+        counts.funnel,
+        leadsCount,
+        meetingsCount,
+        bookingsCount,
+        closedWonCount,
+        leadToMeeting,
+        meetingToBooking,
+        conversion,
+        {
+          scheduled: scheduledCount,
+          scheduledNew,
+          scheduledOld,
+          successful: successfulCount,
+          successfulNew,
+          successfulOld,
+        },
+      ),
     },
     cards: {
       bookingValue: {
@@ -1591,33 +2119,387 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
         status: asCardStatus(pipeline.status),
         tone: asTone(pipeline.tone),
       },
+      totalLeads: {
+        cardKey: "totalLeads",
+        title: hubLabel(
+          totalLeadsCard.displayTitle ?? totalLeadsCard.title,
+          "Total Leads",
+        ),
+        displayTitle: hubLabel(
+          totalLeadsCard.displayTitle,
+          hubLabel(totalLeadsCard.title, "TOTAL LEADS"),
+        ),
+        value: totalLeadsValue,
+        leadCount: asNum(totalLeadsCard.leadCount, totalLeadsValue),
+        newCount: totalLeadsNew,
+        oldCount: totalLeadsOld,
+        variancePercent: asNum(totalLeadsCard.variancePercent),
+        varianceLabel: hubLabel(totalLeadsCard.varianceLabel, "0%"),
+        trend: asTrend(totalLeadsCard.trend),
+        status: asCardStatus(totalLeadsCard.status),
+        tone: asTone(totalLeadsCard.tone),
+        progressRatio:
+          totalLeadsCard.progressRatio == null
+            ? null
+            : asNum(totalLeadsCard.progressRatio),
+      },
       leadToMeeting: {
         cardKey: "leadToMeeting",
-        title: hubLabel(leadToMeeting.title, "Lead → Meeting"),
+        title: hubLabel(
+          leadToMeeting.displayTitle ?? leadToMeeting.title,
+          "Lead → Meeting",
+        ),
+        displayTitle: hubLabel(
+          leadToMeeting.displayTitle,
+          hubLabel(leadToMeeting.title, "LEAD → MEETING CONV %"),
+        ),
+        primaryScope: hubLabel(
+          leadToMeeting.primaryScope ?? leadToMeeting.primary_scope,
+          "window_total",
+        ),
         valuePercent: asNum(leadToMeeting.valuePercent),
         targetPercent: asNum(leadToMeeting.targetPercent, leadTarget),
         variancePercent: asNum(leadToMeeting.variancePercent),
         varianceLabel: hubLabel(leadToMeeting.varianceLabel, "0%"),
-        leadCount: asNum(leadToMeeting.leadCount, asNum(counts.leads)),
-        meetingCount: asNum(leadToMeeting.meetingCount, asNum(counts.meetings)),
+        leadCount: asNum(leadToMeeting.leadCount, leadsCount),
+        meetingCount: asNum(
+          leadToMeeting.meetingCount,
+          asNum(leadToMeeting.scheduledCount, leadMeetingDen),
+        ),
+        successfulCount: leadMeetingNum,
+        scheduledCount: leadMeetingDen,
+        successfulTotal: asNum(leadToMeeting.successfulTotal, leadMeetingNum),
+        successfulNew: leadMeetingNumNew,
+        successfulOld: leadMeetingNumOld,
+        scheduledTotal: asNum(leadToMeeting.scheduledTotal, leadMeetingDen),
+        scheduledNew: leadMeetingDenNew,
+        scheduledOld: leadMeetingDenOld,
+        successfulLabel: hubCountDetail(
+          leadToMeeting.successfulLabel,
+          leadToMeeting.successful_label,
+          `${formatInsightsCount(leadMeetingNum)} successful · ${formatInsightsCount(leadMeetingNumNew)} new · ${formatInsightsCount(leadMeetingNumOld)} old`,
+        ),
+        scheduledLabel: hubCountDetail(
+          leadToMeeting.scheduledLabel,
+          leadToMeeting.scheduled_label,
+          `${formatInsightsCount(leadMeetingDen)} scheduled · ${formatInsightsCount(leadMeetingDenNew)} new · ${formatInsightsCount(leadMeetingDenOld)} old`,
+        ),
+        metric: hubLabel(
+          leadToMeeting.metric,
+          "pre10_scheduled_to_successful",
+        ) as LeadToMeetingCard["metric"],
+        excludesDrr:
+          leadToMeeting.excludesDrr === true ||
+          leadToMeeting.excludes_drr === true ||
+          String(leadToMeeting.excludesDrr ?? leadToMeeting.excludes_drr ?? "")
+            .trim()
+            .toLowerCase() === "true",
+        numerator: leadMeetingNum,
+        denominator: leadMeetingDen,
+        numeratorNew: leadMeetingNumNew,
+        denominatorNew: leadMeetingDenNew,
+        numeratorOld: leadMeetingNumOld,
+        denominatorOld: leadMeetingDenOld,
+        countLabel: hubConversionCountLabel(
+          leadToMeeting.countLabel ?? leadToMeeting.count_label,
+          leadMeetingNum,
+          leadMeetingDen,
+        ),
+        countDetail: hubCountDetail(
+          leadToMeeting.countDetail ?? leadToMeeting.count_detail,
+          `${formatInsightsCount(leadMeetingNum)} successful from ${formatInsightsCount(leadMeetingDen)} scheduled`,
+          leadToMeeting.countLabel ?? leadToMeeting.count_label,
+        ),
+        formula: hubLabel(
+          leadToMeeting.formula,
+          "pre10 successful / pre10 scheduled",
+        ),
         trend: asTrend(leadToMeeting.trend),
         status: asCardStatus(leadToMeeting.status),
         tone: asTone(leadToMeeting.tone),
       },
       meetingToBooking: {
         cardKey: "meetingToBooking",
-        title: hubLabel(meetingToBooking.title, "Meeting → Booking"),
+        title: hubLabel(
+          meetingToBooking.displayTitle ?? meetingToBooking.title,
+          "Meeting → Booking",
+        ),
+        displayTitle: hubLabel(
+          meetingToBooking.displayTitle,
+          hubLabel(meetingToBooking.title, "MEETING → BOOKING CONV"),
+        ),
+        primaryScope: hubLabel(
+          meetingToBooking.primaryScope ?? meetingToBooking.primary_scope,
+          "window_total",
+        ),
         valuePercent: asNum(meetingToBooking.valuePercent),
         targetPercent: asNum(meetingToBooking.targetPercent, meetingTarget),
         variancePercent: asNum(meetingToBooking.variancePercent),
         varianceLabel: hubLabel(meetingToBooking.varianceLabel, "0% VAR"),
-        meetingCount: asNum(meetingToBooking.meetingCount, asNum(counts.meetings)),
-        bookingCount: asNum(meetingToBooking.bookingCount, asNum(counts.bookings)),
+        meetingCount: asNum(meetingToBooking.meetingCount, meetingBookingDen),
+        bookingCount: asNum(meetingToBooking.bookingCount, meetingBookingNum),
+        numerator: meetingBookingNum,
+        denominator: meetingBookingDen,
+        numeratorNew: meetingBookingNumNew,
+        denominatorNew: meetingBookingDenNew,
+        numeratorOld: meetingBookingNumOld,
+        denominatorOld: meetingBookingDenOld,
+        countLabel: hubConversionCountLabel(
+          meetingToBooking.countLabel ?? meetingToBooking.count_label,
+          meetingBookingNum,
+          meetingBookingDen,
+        ),
+        countDetail: hubCountDetail(
+          meetingToBooking.countDetail ?? meetingToBooking.count_detail,
+          meetingToBooking.countLabel ?? meetingToBooking.count_label,
+        ),
+        formula: hubLabel(meetingToBooking.formula, "bookings / meetings"),
         trend: asTrend(meetingToBooking.trend),
         status: asCardStatus(meetingToBooking.status),
         tone: asTone(meetingToBooking.tone),
       },
+      conversion: {
+        cardKey: "conversion",
+        title: hubLabel(conversion.displayTitle ?? conversion.title, "Conversion %"),
+        displayTitle: hubLabel(
+          conversion.displayTitle,
+          hubLabel(conversion.title, "CONVERSION %"),
+        ),
+        primaryScope: hubLabel(
+          conversion.primaryScope ?? conversion.primary_scope,
+          "window_total",
+        ),
+        // NaN when Hub omitted conversion % — FE falls back to kpis.conversionPercent.
+        // Do not coerce missing valuePercent → 0 (hides the KPI fallback).
+        valuePercent:
+          conversionCardPresent &&
+          conversion.valuePercent != null &&
+          conversion.valuePercent !== ""
+            ? asNum(conversion.valuePercent)
+            : Number.NaN,
+        targetPercent: asNum(conversion.targetPercent),
+        variancePercent:
+          conversionCardPresent &&
+          conversion.variancePercent != null &&
+          conversion.variancePercent !== ""
+            ? asNum(conversion.variancePercent)
+            : Number.NaN,
+        varianceLabel: conversionCardPresent
+          ? hubLabel(conversion.varianceLabel, "0%")
+          : "",
+        leadCount: asNum(conversion.leadCount, conversionDen),
+        closedCount: asNum(conversion.closedCount, conversionNum),
+        numerator: conversionNum,
+        denominator: conversionDen,
+        numeratorNew: conversionNumNew,
+        denominatorNew: conversionDenNew,
+        numeratorOld: conversionNumOld,
+        denominatorOld: conversionDenOld,
+        countLabel: hubConversionCountLabel(
+          conversion.countLabel ?? conversion.count_label,
+          conversionNum,
+          conversionDen,
+        ),
+        countDetail: hubCountDetail(
+          conversion.countDetail ?? conversion.count_detail,
+          conversion.countLabel ?? conversion.count_label,
+        ),
+        meetingToClosedLabel: hubCountDetail(
+          conversion.meetingToClosedLabel ??
+            conversion.meeting_to_closed_label,
+        ),
+        formula: hubLabel(conversion.formula, "closedWon / leads"),
+        trend: asTrend(conversion.trend),
+        status: asCardStatus(conversion.status),
+        tone: asTone(conversion.tone),
+      },
     },
+  };
+}
+
+/** First finite number among candidates; `null` if none (keeps explicit 0). */
+function firstPresentNum(...values: unknown[]): number | null {
+  for (const value of values) {
+    if (value == null || value === "") continue;
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+/** Use preferred when > 0; otherwise fallback (covers Hub *New:0 placeholders). */
+function preferPositiveOrFallback(
+  preferred: number | null | undefined,
+  fallback: number,
+): number {
+  if (preferred != null && Number.isFinite(preferred) && preferred > 0) {
+    return preferred;
+  }
+  return Number.isFinite(fallback) ? Math.max(0, fallback) : 0;
+}
+
+/**
+ * New/Old split for performance cards.
+ * When Hub omits `*New`, overall month totals are the New cohort — not a blank New face.
+ */
+function resolveNewOldCount(args: {
+  total: number;
+  explicitNew: number | null;
+  explicitOld: number | null;
+}): { newCount: number; oldCount: number } {
+  const total = Number.isFinite(args.total) ? Math.max(0, args.total) : 0;
+  if (args.explicitNew != null && args.explicitOld != null) {
+    return { newCount: Math.max(0, args.explicitNew), oldCount: Math.max(0, args.explicitOld) };
+  }
+  if (args.explicitNew != null) {
+    // Hub sometimes sends *New: 0 as a placeholder when the split isn't ready.
+    // With no Old and a positive period total, treat that as missing → New = total.
+    if (args.explicitNew === 0 && total > 0) {
+      return { newCount: total, oldCount: 0 };
+    }
+    const neu = Math.max(0, args.explicitNew);
+    return { newCount: neu, oldCount: Math.max(0, total - neu) };
+  }
+  if (args.explicitOld != null) {
+    const old = Math.max(0, args.explicitOld);
+    return { newCount: Math.max(0, total - old), oldCount: old };
+  }
+  // No split from Hub → period total is New; Old is 0.
+  return { newCount: total, oldCount: 0 };
+}
+
+/** Hub may nest new/old under `segments.numerator.newCount` etc. */
+function readSegmentCount(
+  card: Record<string, unknown>,
+  segmentKey: "numerator" | "denominator" | "value",
+  face: "new" | "old",
+): number {
+  const segments =
+    card.segments && typeof card.segments === "object"
+      ? (card.segments as Record<string, unknown>)
+      : null;
+  const segment =
+    segments && segments[segmentKey] && typeof segments[segmentKey] === "object"
+      ? (segments[segmentKey] as Record<string, unknown>)
+      : null;
+  if (!segment) return Number.NaN;
+  if (face === "new") {
+    return asNum(segment.newCount ?? segment.new_count ?? segment.new);
+  }
+  return asNum(segment.oldCount ?? segment.old_count ?? segment.old);
+}
+
+/**
+ * Hub alternate shape:
+ *   card.new.numerator / card.old.denominator
+ *   card.new.value / card.old.value
+ *   card.new.scheduled / card.new.successful (Lead → Meeting Pre-10)
+ */
+function readNestedFaceCount(
+  card: Record<string, unknown>,
+  field: "numerator" | "denominator" | "value" | "scheduled" | "successful",
+  face: "new" | "old",
+): number | null {
+  const faceObj =
+    card[face] && typeof card[face] === "object"
+      ? (card[face] as Record<string, unknown>)
+      : null;
+  if (!faceObj) return null;
+  return firstPresentNum(faceObj[field], faceObj.count, faceObj.value);
+}
+
+/** Parse Hub `countLabel` like "68 / 200" or "68 meetings · 200 leads". */
+function parseHubCountPair(label: unknown): { num: number; den: number } | null {
+  const s = asStr(label).trim();
+  if (!s) return null;
+  const m = s.match(/(\d[\d,]*)\s*(?:\/|·|\|)\s*(\d[\d,]*)/);
+  if (!m) return null;
+  const num = Number(String(m[1]).replace(/,/g, ""));
+  const den = Number(String(m[2]).replace(/,/g, ""));
+  if (!Number.isFinite(num) || !Number.isFinite(den)) return null;
+  return { num, den };
+}
+
+/** Prefer Hub `countLabel`; else `numerator / denominator` (en-IN). Never recompute %. */
+function hubConversionCountLabel(
+  rawLabel: unknown,
+  numerator: number,
+  denominator: number,
+): string {
+  const hub = asStr(rawLabel).trim();
+  if (hub) return hub;
+  return `${formatInsightsCount(numerator)} / ${formatInsightsCount(denominator)}`;
+}
+
+/** Prefer Hub `countDetail` / funnel prose; else compact `countLabel`. Never invent math. */
+function hubCountDetail(
+  ...candidates: unknown[]
+): string | undefined {
+  for (const value of candidates) {
+    const s = asStr(value).trim();
+    if (s) return s;
+  }
+  return undefined;
+}
+
+function normalizePerformanceFunnel(
+  raw: unknown,
+  leads: number,
+  meetings: number,
+  bookings: number,
+  closedWon: number,
+  leadToMeeting: Record<string, unknown>,
+  meetingToBooking: Record<string, unknown>,
+  conversion: Record<string, unknown>,
+  pre10?: {
+    scheduled: number;
+    scheduledNew: number;
+    scheduledOld: number;
+    successful: number;
+    successfulNew: number;
+    successfulOld: number;
+  },
+): PerformanceFunnelCounts {
+  const o =
+    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const scheduled = asNum(o.scheduled, asNum(pre10?.scheduled, meetings));
+  const successful = asNum(o.successful, pre10?.successful ?? 0);
+  return {
+    leads: asNum(o.leads, leads),
+    meetings: asNum(o.meetings, scheduled),
+    scheduled,
+    scheduledNew: asNum(o.scheduledNew ?? o.scheduled_new, pre10?.scheduledNew ?? 0),
+    scheduledOld: asNum(o.scheduledOld ?? o.scheduled_old, pre10?.scheduledOld ?? 0),
+    successful,
+    successfulNew: asNum(o.successfulNew ?? o.successful_new, pre10?.successfulNew ?? 0),
+    successfulOld: asNum(o.successfulOld ?? o.successful_old, pre10?.successfulOld ?? 0),
+    bookings: asNum(o.bookings, bookings),
+    closedWon: asNum(o.closedWon ?? o.closed_won, closedWon),
+    leadToMeetingLabel: hubCountDetail(
+      o.leadToMeetingLabel,
+      o.lead_to_meeting_label,
+      leadToMeeting.countDetail,
+      leadToMeeting.count_detail,
+      `${formatInsightsCount(successful)} successful from ${formatInsightsCount(scheduled)} scheduled`,
+    ),
+    meetingToBookingLabel: hubCountDetail(
+      o.meetingToBookingLabel,
+      o.meeting_to_booking_label,
+      meetingToBooking.countDetail,
+      meetingToBooking.count_detail,
+    ),
+    conversionLabel: hubCountDetail(
+      o.conversionLabel,
+      o.conversion_label,
+      conversion.countDetail,
+      conversion.count_detail,
+    ),
+    meetingToClosedLabel: hubCountDetail(
+      o.meetingToClosedLabel,
+      o.meeting_to_closed_label,
+      conversion.meetingToClosedLabel,
+      conversion.meeting_to_closed_label,
+    ),
   };
 }
 
@@ -2236,7 +3118,38 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
     leadToMeetingPercent: 75,
     meetingToBookingPercent: 40,
   },
-  counts: { leads: 0, meetings: 0, bookings: 0 },
+  counts: {
+    leads: 0,
+    leadsNew: 0,
+    leadsOld: 0,
+    meetings: 0,
+    meetingsNew: 0,
+    meetingsOld: 0,
+    scheduled: 0,
+    scheduledNew: 0,
+    scheduledOld: 0,
+    successful: 0,
+    successfulNew: 0,
+    successfulOld: 0,
+    bookings: 0,
+    bookingsNew: 0,
+    bookingsOld: 0,
+    closedWon: 0,
+    closedWonNew: 0,
+    closedWonOld: 0,
+    funnel: {
+      leads: 0,
+      meetings: 0,
+      scheduled: 0,
+      scheduledNew: 0,
+      scheduledOld: 0,
+      successful: 0,
+      successfulNew: 0,
+      successfulOld: 0,
+      bookings: 0,
+      closedWon: 0,
+    },
+  },
   cards: {
     bookingValue: {
       cardKey: "bookingValue",
@@ -2263,15 +3176,52 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
       status: "behind",
       tone: "neutral",
     },
+    totalLeads: {
+      cardKey: "totalLeads",
+      title: "Total Leads",
+      displayTitle: "TOTAL LEADS",
+      value: 0,
+      leadCount: 0,
+      newCount: 0,
+      oldCount: 0,
+      variancePercent: 0,
+      varianceLabel: "0%",
+      trend: "flat",
+      status: "behind",
+      tone: "neutral",
+      progressRatio: 0,
+    },
     leadToMeeting: {
       cardKey: "leadToMeeting",
       title: "Lead → Meeting",
+      primaryScope: "window_total",
       valuePercent: 0,
       targetPercent: 75,
       variancePercent: 0,
       varianceLabel: "0%",
       leadCount: 0,
       meetingCount: 0,
+      successfulCount: 0,
+      scheduledCount: 0,
+      successfulTotal: 0,
+      successfulNew: 0,
+      successfulOld: 0,
+      scheduledTotal: 0,
+      scheduledNew: 0,
+      scheduledOld: 0,
+      successfulLabel: "0 successful · 0 new · 0 old",
+      scheduledLabel: "0 scheduled · 0 new · 0 old",
+      metric: "pre10_scheduled_to_successful",
+      excludesDrr: true,
+      numerator: 0,
+      denominator: 0,
+      numeratorNew: 0,
+      denominatorNew: 0,
+      numeratorOld: 0,
+      denominatorOld: 0,
+      countLabel: "0 / 0",
+      countDetail: "0 successful from 0 scheduled",
+      formula: "pre10 successful / pre10 scheduled",
       trend: "flat",
       status: "behind",
       tone: "neutral",
@@ -2279,12 +3229,44 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
     meetingToBooking: {
       cardKey: "meetingToBooking",
       title: "Meeting → Booking",
+      primaryScope: "window_total",
       valuePercent: 0,
       targetPercent: 40,
       variancePercent: 0,
       varianceLabel: "0% VAR",
       meetingCount: 0,
       bookingCount: 0,
+      numerator: 0,
+      denominator: 0,
+      numeratorNew: 0,
+      denominatorNew: 0,
+      numeratorOld: 0,
+      denominatorOld: 0,
+      countLabel: "0 / 0",
+      countDetail: undefined,
+      trend: "flat",
+      status: "behind",
+      tone: "neutral",
+    },
+    conversion: {
+      cardKey: "conversion",
+      title: "Conversion %",
+      primaryScope: "window_total",
+      valuePercent: Number.NaN,
+      targetPercent: 0,
+      variancePercent: Number.NaN,
+      varianceLabel: "",
+      leadCount: 0,
+      closedCount: 0,
+      numerator: 0,
+      denominator: 0,
+      numeratorNew: 0,
+      denominatorNew: 0,
+      numeratorOld: 0,
+      denominatorOld: 0,
+      countLabel: "0 / 0",
+      countDetail: undefined,
+      meetingToClosedLabel: undefined,
       trend: "flat",
       status: "behind",
       tone: "neutral",

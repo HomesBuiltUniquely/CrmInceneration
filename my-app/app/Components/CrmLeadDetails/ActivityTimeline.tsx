@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/cn";
 import { Card } from "./ui";
 import type { ActivityItem, ActivityType } from "@/lib/data";
+import { formatCompleteTaskFileSize } from "@/lib/complete-task-attachments";
 import {
   classifyPaymentActivityBucket,
   detectPaymentReceivedKind,
@@ -240,6 +241,40 @@ function ActivityDetail({ item }: { item: ActivityItem }) {
       {item.note ? (
         <div className="mb-2 min-w-0 whitespace-pre-wrap break-words rounded-lg border border-[var(--crm-border)] border-l-[3px] border-l-amber-400 bg-[var(--crm-surface-subtle)] p-3 font-mono text-[12px] leading-relaxed text-[var(--crm-text-muted)] [overflow-wrap:anywhere]">
           {item.note}
+        </div>
+      ) : null}
+      {item.completeTaskAttachments?.length ? (
+        <div className="mb-2 flex flex-wrap gap-2">
+          {item.completeTaskAttachments.map((att) => (
+            <a
+              key={att.id}
+              href={att.contentHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group flex max-w-[200px] flex-col overflow-hidden rounded-lg border border-[var(--crm-border)] bg-[var(--crm-surface-subtle)] text-[11px] hover:border-[var(--crm-accent)]"
+            >
+              {att.contentHref ? (
+                <img
+                  src={att.contentHref}
+                  alt={att.originalFilename}
+                  className="h-24 w-full object-cover"
+                  loading="lazy"
+                />
+              ) : (
+                <div className="flex h-24 items-center justify-center text-[var(--crm-text-muted)]">
+                  IMG
+                </div>
+              )}
+              <div className="truncate px-2 py-1 font-medium text-[var(--crm-text-primary)] group-hover:text-[var(--crm-accent)]">
+                {att.originalFilename}
+              </div>
+              {att.sizeBytes ? (
+                <span className="px-2 pb-1 text-[var(--crm-text-muted)]">
+                  {formatCompleteTaskFileSize(att.sizeBytes)}
+                </span>
+              ) : null}
+            </a>
+          ))}
         </div>
       ) : null}
       {item.change ? (

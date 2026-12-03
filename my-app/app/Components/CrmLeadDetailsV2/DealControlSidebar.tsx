@@ -27,6 +27,12 @@ const navItems: NavItem[] = [
   { id: "deal-activity", label: "Activity", icon: "activity" },
 ];
 
+const scrollSectionIds = new Set<DealControlSectionId>([
+  "deal-overview",
+  "deal-blockers",
+  "deal-property",
+]);
+
 function NavIcon({ type, active }: { type: NavItem["icon"]; active: boolean }) {
   const className = `h-4 w-4 shrink-0 ${active ? "text-[#111827]" : "text-[#9ca3af]"}`;
   switch (type) {
@@ -99,11 +105,21 @@ function TeamMemberRow({
 
 export default function DealControlSidebar({
   onActivityClick,
+  onMainSectionClick,
+  activeSectionId: controlledActiveSectionId,
 }: {
   onActivityClick?: () => void;
+  onMainSectionClick?: (sectionId: DealControlSectionId) => void;
+  activeSectionId?: DealControlSectionId;
 }) {
   const { lead } = useLeadDetailV2();
-  const [activeSectionId, setActiveSectionId] = useState<DealControlSectionId>("deal-overview");
+  const [activeSectionId, setActiveSectionId] = useState<DealControlSectionId>(
+    controlledActiveSectionId ?? "deal-overview",
+  );
+
+  useEffect(() => {
+    if (controlledActiveSectionId) setActiveSectionId(controlledActiveSectionId);
+  }, [controlledActiveSectionId]);
 
   const assigneeName = lead.assignee?.trim() || "—";
   const designerName = lead.designerName?.trim() || "—";
@@ -115,13 +131,17 @@ export default function DealControlSidebar({
         onActivityClick?.();
         return;
       }
-      document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      onMainSectionClick?.(sectionId);
+      requestAnimationFrame(() => {
+        document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     },
-    [onActivityClick],
+    [onActivityClick, onMainSectionClick],
   );
 
   useEffect(() => {
     const sectionElements = navItems
+      .filter((item) => scrollSectionIds.has(item.id))
       .map((item) => document.getElementById(item.id))
       .filter((element): element is HTMLElement => Boolean(element));
 
@@ -146,7 +166,7 @@ export default function DealControlSidebar({
 
     sectionElements.forEach((element) => observer.observe(element));
     return () => observer.disconnect();
-  }, []);
+  }, [controlledActiveSectionId]);
 
   return (
     <aside
@@ -157,7 +177,8 @@ export default function DealControlSidebar({
         requestLeadDetailOverlayClose();
       }}
       title="Double-click empty space to close"
-    >      <div className="flex min-h-0 flex-1 flex-col px-4 py-4">
+    >
+      <div className="flex min-h-0 flex-1 flex-col px-4 py-4">
         <div className="shrink-0" data-no-dblclick-close>
           <div className="flex items-center gap-2.5">
             <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1ed760] text-white">
@@ -196,7 +217,8 @@ export default function DealControlSidebar({
           })}
         </nav>
 
-        <div className="mt-4 shrink-0 space-y-3 border-t border-[#e5e7eb] pt-4" data-no-dblclick-close>          <TeamMemberRow
+        <div className="mt-4 shrink-0 space-y-3 border-t border-[#e5e7eb] pt-4" data-no-dblclick-close>
+          <TeamMemberRow
             role="CRM"
             name={assigneeName}
             avatar={

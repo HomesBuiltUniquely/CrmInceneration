@@ -64,6 +64,7 @@ function boardQueryKey(query: MeetingBoardQuery): string {
     salesNames: query.salesNames ?? [],
     branches: query.branches ?? [],
     progress: query.progress ?? [],
+    meetingKinds: query.meetingKinds ?? [],
   });
 }
 

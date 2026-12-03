@@ -45,6 +45,12 @@ import {
   type DiscoveryPhaseSaveDraft,
 } from "@/lib/lead-discovery-field-sync";
 import {
+  activitiesMentionNoRenovationCapacity,
+  isRenovationCapacityError,
+  NO_RENOVATION_CAPACITY_TOAST,
+  resolveRenovationAssignToast,
+} from "@/lib/renovation-capacity";
+import {
   buildPhaseFieldsForDesignModule,
   fetchConfigScopeSummary,
   syncCrmLeadToDesignModule,
@@ -88,6 +94,10 @@ import {
 } from "@/lib/appointment-client";
 import { isDesignerEmailMissingError } from "@/lib/designer-meeting-email";
 import { isCrmLeadType } from "@/lib/crm-lead-endpoints";
+import {
+  CompleteTaskAttachmentUploadError,
+  saveNoteAndCompleteTaskAttachments,
+} from "@/lib/complete-task-attachments";
 import { crmLeadTypeToApiLabel } from "@/lib/crm-lead-type-label";
 import { validateDiscoveryToConnectionTransition } from "@/lib/discovery-to-connection-validation";
 import {
@@ -95,6 +105,8 @@ import {
   resolveLeadPropertyGateField,
 } from "@/lib/milestone-advance-gates";
 import {
+  DESIGN_REFINEMENT_REVISIT_SUBSTAGE,
+  isDesignRefinementSchedulingSubstage,
   isMeetingCancelledSubstage,
   isMeetingRescheduledSubstage,
   isMeetingScheduleSubstage,
@@ -172,7 +184,7 @@ import { isCrmLeadVerified, type ApiLead } from "@/lib/leads-filter";
 import { tryPersistAutoFollowUpDateForLead } from "@/lib/lead-follow-up-persist";
 import { openWhatsAppChat } from "@/lib/whatsapp-chat";
 import {
-  canEditLeadEmailAndPhone,
+  resolveLeadIdentityWriteAccess,
   stripUnauthorizedLeadIdentityFromPutBody,
 } from "@/lib/lead-identity-edit-access";
 import { adminPanelApi } from "@/lib/admin-panel-api";
@@ -203,6 +215,12 @@ import {
   resolveDesignDiscountQuoteUrl,
   toCustomerQuoteLink,
 } from "@/lib/crm-quote-links";
+import {
+  fetchQuoteOptionsForLeadDetail,
+  leadToQuoteDetailPayload,
+  pickLatestQuoteOption,
+  resolveQuoteAmount,
+} from "@/lib/lead-quote-options";
 import {
   LeadDetailV2Provider,
   type LeadDetailV2ContextValue,
@@ -467,6 +485,22 @@ function buildExternalIntakeScheduleFromAppointment(args: {
         : undefined;
   return { appointmentDate, appointmentSlot, scheduleTimezone, designerName, rescheduleCount };
 }
+function crmDrrAppointmentFields(feedback: string, lead: Lead): {
+  meetingLabel?: string;
+  milestoneSubStage?: string;
+} {
+  const current = lead.stageBlock?.milestoneSubStage || lead.status || "";
+  if (
+    isDesignRefinementSchedulingSubstage(feedback) ||
+    isDesignRefinementSchedulingSubstage(current)
+  ) {
+    return {
+      meetingLabel: DESIGN_REFINEMENT_REVISIT_SUBSTAGE,
+      milestoneSubStage: DESIGN_REFINEMENT_REVISIT_SUBSTAGE,
+    };
+  }
+  return {};
+}
 
 async function postExternalIntakeLead(args: {
   lead: Lead;
@@ -485,6 +519,8 @@ async function postExternalIntakeLead(args: {
     scheduleTimezone: string;
     designerName?: string;
     rescheduleCount?: number;
+    meetingLabel?: string;
+    milestoneSubStage?: string;
   };
 }): Promise<void> {
   const pickText = (value: unknown): string => {
@@ -664,6 +700,12 @@ async function postExternalIntakeLead(args: {
     if (typeof args.schedule.rescheduleCount === "number" && args.schedule.rescheduleCount > 0) {
       payload.rescheduleCount = args.schedule.rescheduleCount;
     }
+    if (args.schedule.meetingLabel?.trim()) {
+      payload.meetingLabel = args.schedule.meetingLabel.trim();
+    }
+    if (args.schedule.milestoneSubStage?.trim()) {
+      payload.milestoneSubStage = args.schedule.milestoneSubStage.trim();
+    }
 
     const floorPlanPublicLink =
       args.lead.floorPlanPublicLink?.trim() ||
@@ -693,6 +735,12 @@ async function postExternalIntakeLead(args: {
     altPhone: pickText(args.lead.altPhone) || pickText(args.baseDetail.altPhone),
   });
   Object.assign(payload, phaseFields);
+  if (args.schedule?.meetingLabel?.trim()) {
+    payload.meetingLabel = args.schedule.meetingLabel.trim();
+  }
+  if (args.schedule?.milestoneSubStage?.trim()) {
+    payload.milestoneSubStage = args.schedule.milestoneSubStage.trim();
+  }
 
   if (!payload.externalLeadId) {
     console.warn(
@@ -725,6 +773,11 @@ async function postExternalIntakeLead(args: {
       typeof payload.floorPlanPublicLink === "string" &&
         payload.floorPlanPublicLink.trim(),
     ),
+    floorPlansCount: Array.isArray(payload.floor_plans)
+      ? payload.floor_plans.length
+      : Array.isArray(payload.floorPlans)
+        ? payload.floorPlans.length
+        : 0,
   });
 
   const res = await fetch("/api/crm/external-intake", {
@@ -758,6 +811,8 @@ async function postDesignModuleCrmLeadUpsert(args: {
     appointmentDate?: string;
     appointmentSlot?: string;
     scheduleTimezone?: string;
+    meetingLabel?: string;
+    milestoneSubStage?: string;
   };
 }): Promise<void> {
   if (!args.leadIdentifier.trim() || !Number.isFinite(args.leadId)) {
@@ -801,6 +856,12 @@ async function postDesignModuleCrmLeadUpsert(args: {
         altPhone: args.lead.altPhone,
       }),
     );
+  }
+  if (args.schedule?.meetingLabel?.trim()) {
+    body.meetingLabel = args.schedule.meetingLabel.trim();
+  }
+  if (args.schedule?.milestoneSubStage?.trim()) {
+    body.milestoneSubStage = args.schedule.milestoneSubStage.trim();
   }
 
   const res = await fetch("/api/crm/design-module/crm-lead/upsert", {
@@ -1202,6 +1263,7 @@ export default function LeadDetailsApiClient({
     const roleKey = normalizeRole(
       window.localStorage.getItem(CRM_ROLE_STORAGE_KEY) ?? "",
     );
+    // PE/PM can verify via Complete Task → Assigned (pincode + sales). Footer "Verify lead" stays hidden.
     setCanVerifyRole(
       roleKey === "PRESALES_EXECUTIVE" ||
         roleKey === "PRESALES_MANAGER" ||
@@ -1610,19 +1672,38 @@ export default function LeadDetailsApiClient({
     };
   }, [viewerRoleKey]);
 
-  const verifyLeadRecord = useMemo<ApiLead>(
-    () =>
-      ({
-        ...(baseDetail as ApiLead),
-        assignee: lead.assignee || (baseDetail as ApiLead).assignee,
-        salesOwner: (baseDetail as ApiLead).salesOwner,
-      }) as ApiLead,
-    [baseDetail, lead.assignee],
-  );
+  const verifyLeadRecord = useMemo<ApiLead>(() => {
+    const detail = baseDetail as Record<string, unknown>;
+    const stageBlock = lead.stageBlock ?? detail.stageBlock;
+    const stageFromDetail =
+      detail.stage && typeof detail.stage === "object" && !Array.isArray(detail.stage)
+        ? (detail.stage as Record<string, unknown>)
+        : null;
+    const renovationAssigned =
+      lead.stageBlock?.renovationAssigned === true ||
+      (stageBlock &&
+        typeof stageBlock === "object" &&
+        !Array.isArray(stageBlock) &&
+        (stageBlock as { renovationAssigned?: boolean }).renovationAssigned === true) ||
+      stageFromDetail?.renovationAssigned === true;
+    return {
+      ...(baseDetail as ApiLead),
+      assignee: lead.assignee || (baseDetail as ApiLead).assignee,
+      salesOwner: (baseDetail as ApiLead).salesOwner,
+      verified: lead.verified ?? (baseDetail as ApiLead).verified,
+      // Hub detail / Lead UI carry renovationAssigned on stageBlock (not on ApiLead type).
+      ...(stageBlock ? { stageBlock } : {}),
+      ...(renovationAssigned ? { renovationAssigned: true } : {}),
+      stage: {
+        ...((baseDetail as ApiLead).stage ?? {}),
+        ...(renovationAssigned ? { renovationAssigned: true } : {}),
+      },
+    } as ApiLead;
+  }, [baseDetail, lead.assignee, lead.stageBlock, lead.verified]);
 
-  const canEditLeadEmailPhone = useMemo(
+  const identityWriteAccess = useMemo(
     () =>
-      canEditLeadEmailAndPhone({
+      resolveLeadIdentityWriteAccess({
         viewerRole: viewerRoleKey,
         lead: verifyLeadRecord,
         managerTeamNames: salesManagerTeamNames,
@@ -1630,6 +1711,13 @@ export default function LeadDetailsApiClient({
       }),
     [viewerRoleKey, verifyLeadRecord, salesManagerTeamNames, verifyViewerAliasSet],
   );
+  /** Full name + email + phone (SA / Admin / SM-on-team). */
+  const canEditLeadEmailPhone =
+    identityWriteAccess.name &&
+    identityWriteAccess.email &&
+    identityWriteAccess.phone;
+  /** Email only — includes Sales Executive on own assigned leads. */
+  const canEditLeadEmail = identityWriteAccess.email;
 
   const canVerifyCurrentLead = useMemo(() => {
     if (!canVerifyRole) return false;
@@ -1637,13 +1725,16 @@ export default function LeadDetailsApiClient({
     if (isCrmLeadVerified(verifyLeadRecord)) return false;
     if (viewerRoleKey === "SUPER_ADMIN") return true;
 
+    // PE: Assigned (Data Conversion) → pincode + sales picker must stay available.
+    // Lead list is already PE-scoped; name-only matching was hiding the handoff panel.
+    if (viewerRoleKey === "PRESALES_EXECUTIVE") {
+      return true;
+    }
+
     const assigneeAliases = assigneeAliasNorms(verifyLeadRecord);
     const isSelfAssigned = [...verifyViewerAliasSet].some((alias) =>
       assigneeAliases.has(alias),
     );
-    if (viewerRoleKey === "PRESALES_EXECUTIVE") {
-      return isSelfAssigned;
-    }
     if (viewerRoleKey === "PRESALES_MANAGER") {
       if (isSelfAssigned) return true;
       const teamAliasSet = new Set(
@@ -2149,13 +2240,15 @@ export default function LeadDetailsApiClient({
     setSaveError(null);
     try {
       let body = mergeLeadIntoDetail(baseDetail, lead);
-      if (!canEditLeadEmailPhone) {
-        body = stripUnauthorizedLeadIdentityFromPutBody(body, baseDetail);
-      }
+      body = stripUnauthorizedLeadIdentityFromPutBody(
+        body,
+        baseDetail,
+        identityWriteAccess,
+      );
       // WhatsApp one-time name flow: don't commit name on general save unless
       // this viewer has privileged identity edit (SA / Admin / Super Admin / SM team).
       if (
-        !canEditLeadEmailPhone &&
+        !identityWriteAccess.name &&
         shouldShowWhatsappPresalesNameHint({
           leadType: lt,
           leadId,
@@ -2217,23 +2310,28 @@ export default function LeadDetailsApiClient({
     validLeadType,
     verifyLeadRecord,
     viewerRoleKey,
-    canEditLeadEmailPhone,
+    identityWriteAccess,
     whatsappNameLockedFromServer,
   ]);
 
   const handleSaveContactDetails = useCallback(async () => {
     if (!validLeadType) return;
+    if (!identityWriteAccess.email && !identityWriteAccess.phone && !identityWriteAccess.name) {
+      throw new Error("You cannot edit contact details on this lead.");
+    }
     const lt = leadTypeParam as CrmLeadType;
     const previousLead = lead;
     setSavingSecondBox(true);
     setSecondBoxError(null);
     try {
       let body = mergeLeadIntoDetail(baseDetail, lead);
-      if (!canEditLeadEmailPhone) {
-        body = stripUnauthorizedLeadIdentityFromPutBody(body, baseDetail);
-      }
+      body = stripUnauthorizedLeadIdentityFromPutBody(
+        body,
+        baseDetail,
+        identityWriteAccess,
+      );
       if (
-        !canEditLeadEmailPhone &&
+        !identityWriteAccess.name &&
         shouldShowWhatsappPresalesNameHint({
           leadType: lt,
           leadId,
@@ -2294,7 +2392,7 @@ export default function LeadDetailsApiClient({
     notifySuccess,
     verifyLeadRecord,
     viewerRoleKey,
-    canEditLeadEmailPhone,
+    identityWriteAccess,
     whatsappNameLockedFromServer,
   ]);
 
@@ -2386,7 +2484,11 @@ export default function LeadDetailsApiClient({
   const handleLeadContactSave = useCallback(
     async (patch: Partial<Lead>, options?: { silent?: boolean }) => {
       if (!validLeadType) return;
-      if (!canEditLeadEmailPhone) {
+      if (
+        !identityWriteAccess.email &&
+        !identityWriteAccess.phone &&
+        !identityWriteAccess.name
+      ) {
         throw new Error("You cannot edit name or contact on this lead.");
       }
       const lt = leadTypeParam as CrmLeadType;
@@ -2396,10 +2498,11 @@ export default function LeadDetailsApiClient({
       setSecondBoxError(null);
       try {
         let body = mergeLeadIntoDetail(baseDetail, mergedLead);
-        // Still strip if somehow unauthorized mid-request
-        if (!canEditLeadEmailPhone) {
-          body = stripUnauthorizedLeadIdentityFromPutBody(body, baseDetail);
-        }
+        body = stripUnauthorizedLeadIdentityFromPutBody(
+          body,
+          baseDetail,
+          identityWriteAccess,
+        );
         const updated = await putLeadDetail(lt, leadId, body);
         const stickyQuote = pickPersistedQuoteLink(updated, mergedLead);
         const stickyDetail = withStickyQuoteInDetail(updated, stickyQuote);
@@ -2428,7 +2531,7 @@ export default function LeadDetailsApiClient({
     },
     [
       baseDetail,
-      canEditLeadEmailPhone,
+      identityWriteAccess,
       lead,
       leadId,
       leadTypeParam,
@@ -2536,6 +2639,30 @@ export default function LeadDetailsApiClient({
         extractQuoteIdFromUrl(link) ||
         "";
 
+      let quoteVersionNumber: number | undefined;
+      let quotedAmount: number | undefined;
+      try {
+        const detailPayload = leadToQuoteDetailPayload(
+          { ...lead, quoteLink: link },
+          leadId,
+        );
+        const { options } = await fetchQuoteOptionsForLeadDetail(detailPayload, leadId);
+        const match =
+          options.find(
+            (option) =>
+              (quoteId && (option.quoteId === quoteId || option.id === quoteId)) ||
+              (link &&
+                option.customerQuoteUrl?.trim() === link.trim()),
+          ) ?? pickLatestQuoteOption(options);
+        if (match?.version != null && match.version > 0) {
+          quoteVersionNumber = match.version;
+        }
+        const amount = resolveQuoteAmount(match?.amount);
+        if (amount != null) quotedAmount = amount;
+      } catch {
+        // Hub still records send without version metadata.
+      }
+
       // POST /v1/quote/send — Hub updates quote_sent_info only when leadId + leadType are set.
       const formData = new FormData();
       formData.append("leadId", String(leadId));
@@ -2545,6 +2672,12 @@ export default function LeadDetailsApiClient({
       formData.append("subject", quoteSubject.trim() || "Your Hub Interior Quote");
       formData.append("body", quoteBody.trim() || "Please find your quote in the link below.");
       if (quoteId) formData.append("quoteId", quoteId);
+      if (quoteVersionNumber != null) {
+        formData.append("quoteVersionNumber", String(quoteVersionNumber));
+      }
+      if (quotedAmount != null) {
+        formData.append("quotedAmount", String(quotedAmount));
+      }
 
       await postQuoteSend(formData);
       notifySuccess("Quote sent.");
@@ -3202,8 +3335,17 @@ export default function LeadDetailsApiClient({
         assignedTo: assignedDisplay || undefined,
       }).catch(() => undefined);
 
-      if (args.note.trim()) {
-        await postManualActivity(lt, leadId, "NOTE", args.note.trim());
+      try {
+        await saveNoteAndCompleteTaskAttachments(lt, leadId, {
+          note: args.note,
+          files: args.attachmentFiles,
+        });
+      } catch (e) {
+        if (e instanceof CompleteTaskAttachmentUploadError) {
+          notifyError(e.message);
+        } else {
+          throw e;
+        }
       }
       await load();
       void refreshActivities();
@@ -3235,6 +3377,8 @@ export default function LeadDetailsApiClient({
     const persistedSubStage = isFreshData
       ? ""
       : (args.presalesMilestoneSubStage.trim() || args.feedback.trim());
+    const isPresalesRenovationSave =
+      persistedSubStage.trim().toUpperCase() === "RENOVATION";
 
     if (
       !isCrmLeadVerified(verifyLeadRecord) &&
@@ -3248,7 +3392,8 @@ export default function LeadDetailsApiClient({
       throw new Error(PRESALES_VERIFY_LEAD_REQUIRED_MESSAGE);
     }
 
-    const noFollowUpNeeded = isLostCategory(persistedCategory);
+    const noFollowUpNeeded =
+      isLostCategory(persistedCategory) || isPresalesRenovationSave;
     const followUpDate = noFollowUpNeeded
       ? ""
       : (args.nextCallDateLocal.trim() || lead.followUpDate);
@@ -3280,25 +3425,33 @@ export default function LeadDetailsApiClient({
           : undefined,
       possessionDate: args.possessionDate,
       clearFollowUp: noFollowUpNeeded,
+      pincode: args.pincode?.trim() || undefined,
     };
     const body =
       lt === "whatsapplead" || lt === "walkinlead"
         ? buildMinimalPresalesMilestonePutBody(lt, nextPresalesStage, putFields)
         : buildPresalesCompleteTaskPutBody(baseDetail, lt, nextPresalesStage, putFields);
 
-    const putResponse = await putPresalesMilestoneDetail(lt, leadId, body);
+    let putResponse: Record<string, unknown>;
+    try {
+      putResponse = await putPresalesMilestoneDetail(lt, leadId, body);
+    } catch (err) {
+      if (isPresalesRenovationSave && isRenovationCapacityError(err)) {
+        notifyError(NO_RENOVATION_CAPACITY_TOAST);
+        throw new Error(NO_RENOVATION_CAPACITY_TOAST);
+      }
+      throw err;
+    }
 
     let detailJson = presalesMilestonePersistedInDetail(putResponse, nextPresalesStage)
       ? putResponse
       : await getLeadDetail(lt, leadId);
     const hubPersisted = presalesMilestonePersistedInDetail(detailJson, nextPresalesStage);
-    const isPresalesRenovationSave =
-      persistedSubStage.trim().toUpperCase() === "RENOVATION";
 
-    if (!hubPersisted && usesPresalesMilestoneClientOverlay(lt)) {
+    if (!hubPersisted && usesPresalesMilestoneClientOverlay(lt) && !isPresalesRenovationSave) {
       setStoredPresalesMilestone(lt, leadId, nextPresalesStage);
       detailJson = applyStoredPresalesMilestoneToDetail(detailJson, lt, leadId);
-      if (!isPresalesRenovationSave) notifySuccess("Milestone saved");
+      notifySuccess("Milestone saved");
     } else if (!hubPersisted) {
       throw new Error(
         lt === "whatsapplead"
@@ -3316,6 +3469,59 @@ export default function LeadDetailsApiClient({
       });
     }
 
+    if (isPresalesRenovationSave) {
+      // Full refresh — verified, renovation owner, sales Fresh Lead, handoff badges.
+      clearStoredPresalesMilestone(lt, leadId);
+      await load({ quiet: true });
+      let activityHintsNoCapacity = false;
+      try {
+        const actJson = await getLeadActivities(lt, leadId);
+        const activities = mapLeadActivitiesJson(actJson, lt, leadId);
+        activityHintsNoCapacity = activitiesMentionNoRenovationCapacity(activities);
+        setLead((prev) => ({ ...prev, activities }));
+      } catch {
+        /* ignore activity fetch */
+      }
+      const refreshed = detailJsonToLead(
+        await getLeadDetail(lt, leadId).catch(() => detailJson),
+        lt,
+      );
+      const toast = resolveRenovationAssignToast({
+        renovationAssigned: Boolean(
+          refreshed.stageBlock?.hubRenovationAssigned ??
+            refreshed.stageBlock?.renovationAssigned,
+        ),
+        assignee: refreshed.assignee,
+        renovationSalesExecutive: refreshed.stageBlock?.renovationSalesExecutive,
+        renovationSalesManager: refreshed.stageBlock?.renovationSalesManager,
+        activityHintsNoCapacity,
+      });
+      if (toast.kind === "success") notifySuccess(toast.message);
+      else notifyError(toast.message);
+      dispatchCrmLeadsInvalidate({
+        leadTypes: [lt],
+        reason: "presales-milestone",
+      });
+      try {
+        await saveNoteAndCompleteTaskAttachments(lt, leadId, {
+          note: args.note,
+          files: args.attachmentFiles,
+          feedbackLabel: args.feedback,
+          presalesMilestoneStage: args.presalesMilestoneStage,
+          presalesMilestoneCategory: persistedCategory,
+          presalesMilestoneSubStage: persistedSubStage,
+        });
+      } catch (e) {
+        if (e instanceof CompleteTaskAttachmentUploadError) {
+          notifyError(e.message);
+        } else {
+          throw e;
+        }
+      }
+      void refreshActivities();
+      return;
+    }
+
     setBaseDetail(detailJson);
     const mapped = detailJsonToLead(detailJson, lt);
     setLead((prev) => ({
@@ -3326,25 +3532,22 @@ export default function LeadDetailsApiClient({
       lostReason: mapped.lostReason || args.lostReason?.trim() || prev.lostReason,
     }));
 
-    if (isPresalesRenovationSave) {
-      const mgr = mapped.stageBlock?.renovationSalesManager?.trim() || "";
-      const exec =
-        mapped.stageBlock?.renovationSalesExecutive?.trim() ||
-        mapped.assignee?.trim() ||
-        "";
-      const execMissing = !exec || /^[-–—]+$/.test(exec);
-      if (execMissing && !mgr) {
-        notifyError("Renovation team monthly limit reached; contact admin.");
+    try {
+      await saveNoteAndCompleteTaskAttachments(lt, leadId, {
+        note: args.note,
+        files: args.attachmentFiles,
+        feedbackLabel: args.feedback,
+        presalesMilestoneStage: args.presalesMilestoneStage,
+        presalesMilestoneCategory: persistedCategory,
+        presalesMilestoneSubStage: persistedSubStage,
+      });
+    } catch (e) {
+      if (e instanceof CompleteTaskAttachmentUploadError) {
+        notifyError(e.message);
       } else {
-        notifySuccess(
-          execMissing
-            ? `Assigned to renovation team${mgr ? ` (Manager: ${mgr})` : ""}`
-            : `Assigned to ${exec}`,
-        );
+        throw e;
       }
     }
-
-    void postManualActivity(lt, leadId, "NOTE", args.note).catch(() => undefined);
     void refreshActivities();
   };
 
@@ -3434,6 +3637,7 @@ export default function LeadDetailsApiClient({
           : (args.nextCallDateLocal.trim() || lead.followUpDate);
         let meetingDate = lead.meetingDate;
         let meetingUpdateWarning = "";
+        let appointmentScheduleToast = "";
         let designerName = lead.designerName;
         let meetingType = args.meetingAppointment?.meetingType?.trim() ?? lead.meetingType;
         let apptRescheduleCount: number | undefined;
@@ -3477,6 +3681,7 @@ export default function LeadDetailsApiClient({
             description: `Meeting with ${crmLeadTypeToApiLabel(lt)} - Lead ID: ${leadIdNum}`,
             leadType: crmLeadTypeToApiLabel(lt),
             leadId: leadIdNum,
+            ...crmDrrAppointmentFields(args.feedback, lead),
           };
           if (args.meetingAppointment.startTime && args.meetingAppointment.endTime) {
             apptBody.startTime = args.meetingAppointment.startTime;
@@ -3488,6 +3693,7 @@ export default function LeadDetailsApiClient({
           }
 
           // Reschedule keeps the same Hub appointment. Other bookings create one.
+          // Hub may also RESCHEDULED_EXISTING on POST when an open Pre-10/DRR still exists.
           let appt: CreateAppointmentResponse;
           const explicitRescheduleId = args.rescheduleAppointmentId;
           if (explicitRescheduleId != null || isMeetingRescheduledSubstage(persistedSubstage)) {
@@ -3504,11 +3710,25 @@ export default function LeadDetailsApiClient({
                 rescheduleReason: args.note?.trim() || undefined,
               });
               apptRescheduleCount = appt?.rescheduleCount;
+              appointmentScheduleToast = "Meeting rescheduled (same meeting)";
             } else {
               appt = await createAppointment(apptBody);
             }
           } else {
             appt = await createAppointment(apptBody);
+          }
+          const scheduleMode = String(appt.scheduleMode ?? "")
+            .trim()
+            .toUpperCase();
+          if (scheduleMode === "RESCHEDULED_EXISTING") {
+            appointmentScheduleToast = "Meeting rescheduled (same meeting)";
+            if (typeof appt.rescheduleCount === "number" && appt.rescheduleCount > 0) {
+              apptRescheduleCount = appt.rescheduleCount;
+            }
+          } else if (scheduleMode === "CREATED") {
+            appointmentScheduleToast = "New meeting scheduled";
+          } else if (!appointmentScheduleToast) {
+            appointmentScheduleToast = "New meeting scheduled";
           }
           if (typeof appt.meetingType === "string" && appt.meetingType.trim()) {
             meetingType = appt.meetingType.trim();
@@ -3526,12 +3746,15 @@ export default function LeadDetailsApiClient({
           }
           const meetingDesignerName = args.meetingAppointment.designerName;
           designerName = meetingDesignerName?.trim() || lead.designerName;
-          const schedule = buildExternalIntakeScheduleFromAppointment({
-            meetingDate: args.meetingAppointment.date,
-            appt,
-            designerName: args.meetingAppointment.designerName,
-            rescheduleCount: apptRescheduleCount,
-          });
+          const schedule = {
+            ...buildExternalIntakeScheduleFromAppointment({
+              meetingDate: args.meetingAppointment.date,
+              appt,
+              designerName: args.meetingAppointment.designerName,
+              rescheduleCount: apptRescheduleCount,
+            }),
+            ...crmDrrAppointmentFields(args.feedback, lead),
+          };
           void (async () => {
             try {
               const enrichedLead: Lead = {
@@ -3760,7 +3983,14 @@ export default function LeadDetailsApiClient({
             salesManagerName: leadForSave.salesManagerName || prev.salesManagerName,
             meetingType: leadForSave.meetingType || mapped.meetingType || prev.meetingType,
             designerName: leadForSave.designerName || mapped.designerName,
-            stageBlock: nextStage,
+            // Keep Hub renovation assign fields — don't wipe with local nextStage.
+            stageBlock: {
+              ...nextStage,
+              renovationAssigned: mapped.stageBlock?.renovationAssigned,
+              hubRenovationAssigned: mapped.stageBlock?.hubRenovationAssigned,
+              renovationSalesExecutive: mapped.stageBlock?.renovationSalesExecutive,
+              renovationSalesManager: mapped.stageBlock?.renovationSalesManager,
+            },
             quoteLink: stickyQuote || prev.quoteLink || "",
           });
           return mergedLead;
@@ -3771,29 +4001,33 @@ export default function LeadDetailsApiClient({
             console.warn("[lead:property-name] scope sync failed after complete task", syncErr);
           });
         }
-        if (
-          String(args.feedback ?? "").trim().toUpperCase() === "RENOVATION" ||
-          mapped.stageBlock?.renovationAssigned
-        ) {
-          const mgr = mapped.stageBlock?.renovationSalesManager?.trim() || "";
-          const exec =
-            mapped.stageBlock?.renovationSalesExecutive?.trim() ||
-            mapped.assignee?.trim() ||
-            "";
-          const execMissing = !exec || /^[-–—]+$/.test(exec);
-          if (execMissing && !mgr) {
-            notifyError(
-              "Renovation team monthly limit reached; contact admin.",
-            );
-          } else {
-            notifySuccess(
-              execMissing
-                ? `Assigned to renovation team${mgr ? ` (Manager: ${mgr})` : ""}`
-                : `Assigned to ${exec}`,
-            );
+        if (String(args.feedback ?? "").trim().toUpperCase() === "RENOVATION") {
+          let activityHintsNoCapacity = false;
+          try {
+            const actJson = await getLeadActivities(lt, leadId);
+            const activities = mapLeadActivitiesJson(actJson, lt, leadId);
+            activityHintsNoCapacity =
+              activitiesMentionNoRenovationCapacity(activities);
+            setLead((prev) => ({ ...prev, activities }));
+          } catch {
+            /* ignore activity fetch */
           }
+          const toast = resolveRenovationAssignToast({
+            renovationAssigned: Boolean(
+              mapped.stageBlock?.hubRenovationAssigned ??
+                mapped.stageBlock?.renovationAssigned,
+            ),
+            assignee: mapped.assignee,
+            renovationSalesExecutive: mapped.stageBlock?.renovationSalesExecutive,
+            renovationSalesManager: mapped.stageBlock?.renovationSalesManager,
+            activityHintsNoCapacity,
+          });
+          if (toast.kind === "success") notifySuccess(toast.message);
+          else notifyError(toast.message);
         } else if (meetingUpdateWarning) {
           notifyInfo(meetingUpdateWarning, 6000);
+        } else if (appointmentScheduleToast) {
+          notifySuccess(appointmentScheduleToast);
         } else {
           notifySuccess("Saved");
         }
@@ -3811,12 +4045,20 @@ export default function LeadDetailsApiClient({
           updated.milestoneStage,
           updated.milestoneSubStage,
         ]);
-        const trimmedNote = args.note.trim();
-        if (trimmedNote) {
-          try {
-            await postManualActivity(lt, leadId, "NOTE", trimmedNote);
-          } catch {
-            /* keep save success even if note activity fails */
+        try {
+          await saveNoteAndCompleteTaskAttachments(lt, leadId, {
+            note: args.note,
+            files: args.attachmentFiles,
+            feedbackLabel: args.feedback,
+            milestoneStage: args.milestoneStage,
+            milestoneStageCategory: args.milestoneStageCategory,
+            milestoneSubStage: args.feedback,
+          });
+        } catch (e) {
+          if (e instanceof CompleteTaskAttachmentUploadError) {
+            notifyError(e.message);
+          } else if (e instanceof Error && args.note.trim()) {
+            notifyError(e.message);
           }
         }
         await refreshActivities();
@@ -3892,6 +4134,8 @@ export default function LeadDetailsApiClient({
   };
 
   const handleMarkAsWon = useCallback(() => {
+    // Immediate lock — hide/open alone can race before React re-renders.
+    if (bookingDoneOpenRef.current) return;
     const validationError = validateClosedLeadQuickAction({
       role: viewerRoleKey,
       lead,
@@ -3903,6 +4147,7 @@ export default function LeadDetailsApiClient({
     if (!validLeadType) return;
 
     // Milestone updates after payment handoff — open popup on lead details (no full-page navigation).
+    bookingDoneOpenRef.current = true;
     setBookingDoneOpen(true);
   }, [lead, leadId, leadType, notifyError, validLeadType, viewerRoleKey]);
 
@@ -3984,7 +4229,7 @@ export default function LeadDetailsApiClient({
       canShowGetQuote,
       canStageRollback: isSuperAdmin,
       canClosedLeadHeader,
-      showMarkAsWon,
+      showMarkAsWon: showMarkAsWon && !bookingDoneOpen,
       createdTimelineOptions,
       createdTimelineLoading,
       selectedTimelineValue,
@@ -4029,6 +4274,7 @@ export default function LeadDetailsApiClient({
       onConnectionPhaseSave: handleConnectionPhaseSave,
       connectionPhaseSaving: savingSecondBox,
       canEditLeadPhoneEmail: canEditLeadEmailPhone,
+      canEditLeadEmail,
       shouldMaskLeadPhone: shouldMaskLeadPhoneForRole(viewerRoleKey),
       onLeadContactSave: handleLeadContactSave,
       leadContactSaving: savingSecondBox,
@@ -4214,6 +4460,7 @@ export default function LeadDetailsApiClient({
         <TopBar
           designQaOpen={designQaOpen}
           onToggleDesignQa={() => setDesignQaOpen((v) => !v)}
+          hideCloseButton={isPopupMode}
         />
         <LeadHeader
           lead={lead}
@@ -4279,6 +4526,7 @@ export default function LeadDetailsApiClient({
             viewerRole={viewerRoleKey}
             onLeadChange={patchLead}
             canEditEmailPhone={canEditLeadEmailPhone}
+            canEditEmail={canEditLeadEmail}
             nameFieldLocked={nameFieldLocked}
             showWhatsappPresalesNameHint={showWhatsappPresalesNameHint}
             onWhatsappNameSave={handleWhatsappNameSave}
@@ -4322,10 +4570,12 @@ export default function LeadDetailsApiClient({
           onSave={handleSave}
           saving={saving}
           onVerify={
+            // Standalone "Verify lead" stays hidden for Presales; use Assigned in Complete Task.
             usePresalesCompleteTask &&
             canVerifyCurrentLead &&
             !presalesHandedOff &&
-            !inSalesPhase
+            !inSalesPhase &&
+            !isPresalesRole(viewerRoleKey)
               ? () => {
                   setCompleteTaskVerifyFocus(true);
                   setCompleteTaskOpen(true);

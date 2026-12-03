@@ -9,6 +9,7 @@ export const MEETING_TABS = ["all", "scheduled", "rescheduled", "in-progress", "
 export type MeetingTab = (typeof MEETING_TABS)[number];
 export const PAGE_SIZES = [10, 20, 50, 70, 80, 100] as const;
 export type PageSize = (typeof PAGE_SIZES)[number];
+export type MeetingKindFilter = "PRE10" | "DRR";
 
 export type MeetingFilterState = {
   tab: MeetingTab;
@@ -18,6 +19,8 @@ export type MeetingFilterState = {
   branchIds: string[];
   labels: string[];
   progress: MeetingProgress[];
+  /** Kind chips: empty = All. */
+  meetingKinds: MeetingKindFilter[];
   preset: DatePresetId | "";
   dateFrom: string;
   dateTo: string;
@@ -38,6 +41,10 @@ function splitList(value: string | null): string[] {
 
 function isProgress(value: string): value is MeetingProgress {
   return (MEETING_PROGRESS_CODES as readonly string[]).includes(value);
+}
+
+function isMeetingKind(value: string): value is MeetingKindFilter {
+  return value === "PRE10" || value === "DRR";
 }
 
 function isTab(value: string | null): value is MeetingTab {
@@ -63,6 +70,9 @@ export function useMeetingFilters() {
       progress: splitList(params.get("progress"))
         .map((value) => value.trim().toUpperCase().replace(/[\s-]+/g, "_"))
         .filter(isProgress),
+      meetingKinds: splitList(params.get("meetingKinds"))
+        .map((value) => value.trim().toUpperCase())
+        .filter(isMeetingKind),
       preset: isDatePresetId(presetRaw) ? presetRaw : "",
       dateFrom: params.get("dateFrom") ?? "",
       dateTo: params.get("dateTo") ?? "",
@@ -87,6 +97,7 @@ export function useMeetingFilters() {
       if (next.branchIds.length) sp.set("branchIds", next.branchIds.join(","));
       if (next.labels.length) sp.set("labels", next.labels.join(","));
       if (next.progress.length) sp.set("progress", next.progress.join(","));
+      if (next.meetingKinds.length) sp.set("meetingKinds", next.meetingKinds.join(","));
       if (next.preset) sp.set("preset", next.preset);
       if (next.preset === "custom") {
         if (next.dateFrom) sp.set("dateFrom", next.dateFrom);
@@ -109,7 +120,8 @@ export function useMeetingFilters() {
     (state.salesIds.length ? 1 : 0) +
     (state.branchIds.length ? 1 : 0) +
     (state.labels.length ? 1 : 0) +
-    (state.progress.length ? 1 : 0);
+    (state.progress.length ? 1 : 0) +
+    (state.meetingKinds.length ? 1 : 0);
   const dateCount = state.preset ? 1 : 0;
 
   return { ...state, peopleCount, dateCount, write };

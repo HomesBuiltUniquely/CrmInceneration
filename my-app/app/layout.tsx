@@ -9,6 +9,7 @@ import { CrmNotificationProvider } from "./Components/CrmNotificationProvider";
 import { ActiveModuleProvider } from "./Components/Shared/ActiveModuleContext";
 import ModuleHubHost from "./Components/Shared/ModuleHubHost";
 import BookingCelebrationHost from "./Components/Shared/BookingCelebrationHost";
+import SessionExpiryGuard from "./Components/Shared/SessionExpiryGuard";
 import { MODULE_TILE_PRELOAD_HREFS } from "./Components/Shared/CrmSidebarIcons";
 
 const manrope = Manrope({
@@ -63,11 +64,12 @@ export default function RootLayout({
         </Script>
         <GlobalNotifierProvider>
           <CrmNotificationProvider>
-          <ActiveModuleProvider>
-            <ModuleHubHost />
-            <BookingCelebrationHost />
-            {children}
-          </ActiveModuleProvider>
+            <SessionExpiryGuard />
+            <ActiveModuleProvider>
+              <ModuleHubHost />
+              <BookingCelebrationHost />
+              {children}
+            </ActiveModuleProvider>
           </CrmNotificationProvider>
         </GlobalNotifierProvider>
       </body>

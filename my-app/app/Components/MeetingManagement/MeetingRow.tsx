@@ -2,7 +2,7 @@
 
 import { format } from "date-fns";
 import { formatMeetingValue, type MeetingRecord } from "@/lib/meeting-management-data";
-import { meetingProgressTone } from "@/lib/meeting-progress";
+import { meetingKindBadgeLabel, meetingProgressTone, resolveMeetingKind } from "@/lib/meeting-progress";
 import { focusRing } from "./motion";
 import { RowActionsMenu } from "./RowActionsMenu";
 
@@ -15,14 +15,71 @@ const AVATAR: Record<MeetingRecord["avatarTone"], string> = {
 };
 
 function StatusChip({ tone }: { tone: { bg: string; text: string; dot: string; label: string } }) {
+  const { title, detail } = splitProgressLabel(tone.label);
   return (
     <span
-      className="inline-flex min-h-7 max-w-[11.5rem] items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold leading-tight"
-      style={{ background: tone.bg, color: tone.text }}
+      className="inline-flex w-full max-w-full items-start gap-2 rounded-xl border px-2.5 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]"
+      style={{
+        background: tone.bg,
+        color: tone.text,
+        borderColor: withAlpha(tone.dot, 0.22),
+      }}
       title={tone.label}
     >
-      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: tone.dot }} />
-      <span className="truncate">{tone.label}</span>
+      <span
+        className="mt-[5px] h-2 w-2 shrink-0 rounded-full ring-2 ring-white/90"
+        style={{
+          background: tone.dot,
+          boxShadow: `0 0 0 3px ${withAlpha(tone.dot, 0.16)}`,
+        }}
+      />
+      <span className="min-w-0 text-left">
+        <span className="block text-[11.5px] font-bold leading-tight tracking-[-0.01em]">{title}</span>
+        {detail ? (
+          <span className="mt-0.5 block text-[10.5px] font-semibold leading-snug opacity-75">{detail}</span>
+        ) : null}
+      </span>
+    </span>
+  );
+}
+
+/** Split "Meeting Successful · Quote pending" into title + detail for a cleaner chip. */
+function splitProgressLabel(label: string): { title: string; detail?: string } {
+  const normalized = label.replace(/\s*[-–—|:]\s*/g, " · ").replace(/\s+·\s+/g, " · ").trim();
+  const idx = normalized.indexOf(" · ");
+  if (idx <= 0) return { title: label.trim() || "—" };
+  const title = normalized.slice(0, idx).trim();
+  const detail = normalized.slice(idx + 3).trim();
+  if (!title || !detail) return { title: label.trim() || "—" };
+  return { title, detail };
+}
+
+function withAlpha(hex: string, alpha: number): string {
+  const raw = hex.replace("#", "").trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(raw)) return hex;
+  const r = Number.parseInt(raw.slice(0, 2), 16);
+  const g = Number.parseInt(raw.slice(2, 4), 16);
+  const b = Number.parseInt(raw.slice(4, 6), 16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function KindBadge({ row }: { row: MeetingRecord }) {
+  const kind = resolveMeetingKind({
+    meetingKind: row.meetingKind,
+    meetingLabel: row.meetingLabel,
+    meetingLevel: row.meetingLevel,
+    milestoneSubStage: row.milestoneSubStage,
+  });
+  const label = meetingKindBadgeLabel(kind);
+  if (!label || kind === "OTHER" || kind === "DESIGN_ONLY") return null;
+  const drr = kind === "DRR";
+  return (
+    <span
+      className={`inline-flex h-5 shrink-0 items-center rounded-md px-1.5 text-[10px] font-bold tracking-wide ${
+        drr ? "bg-[#EEF2FF] text-[#3730A3]" : "bg-[#ECFDF5] text-[#047857]"
+      }`}
+    >
+      {label}
     </span>
   );
 }
@@ -31,20 +88,35 @@ export function MeetingRow({
   row,
   sequence,
   now,
+  historyExpanded,
+  historyLoading,
+  historyCount,
   onView,
   onReschedule,
+  onToggleHistory,
+  nested,
 }: {
   row: MeetingRecord;
   sequence: number;
   now: number;
+  historyExpanded?: boolean;
+  historyLoading?: boolean;
+  historyCount?: number;
   onView: () => void;
   onReschedule: () => void;
+  onToggleHistory?: () => void;
+  nested?: boolean;
 }) {
   void now;
-  const progress = meetingProgressTone(row.progress, row.progressLabel);
+  const progress = meetingProgressTone(
+    row.meetingStatus === "CANCELLED" ? "CANCELLED" : row.progress,
+    row.meetingStatus === "CANCELLED" ? row.progressLabel || "Cancelled" : row.progressLabel,
+  );
   const delay = row.quoteDelayed === true;
   const dateLabel = row.dayOffset === 0 ? "Today" : row.dayOffset === 1 ? "Tomorrow" : format(new Date(`${row.date}T00:00:00`), "d MMM yyyy");
   const dateGreen = row.dayOffset === 0 || row.dayOffset === 1;
+  const olderCount = historyCount ?? row.historyCount ?? 0;
+  const canExpand = Boolean(onToggleHistory) && olderCount > 0;
   return (
     <tr
       tabIndex={0}
@@ -55,12 +127,18 @@ export function MeetingRow({
           onView();
         }
       }}
-      className={`meeting-row group relative z-0 cursor-pointer outline-none hover:z-10 focus-visible:z-10 ${focusRing}`}
+      className={`meeting-row group relative z-0 cursor-pointer outline-none hover:z-10 focus-visible:z-10 ${focusRing} ${
+        nested ? "meeting-row-nested" : ""
+      }`}
     >
       <td className="border-b border-[#E3E8EE] py-2.5 pl-4 pr-1 align-middle">
-        <span className="inline-flex h-7 min-w-7 items-center justify-center rounded-lg bg-[#F4F6F8] px-1.5 text-[12px] font-bold text-[#334155]">
-          {sequence}
-        </span>
+        {nested ? (
+          <span className="inline-flex h-7 min-w-7 items-center justify-center text-[11px] font-semibold text-[#94A3B8]">·</span>
+        ) : (
+          <span className="inline-flex h-7 min-w-7 items-center justify-center rounded-lg bg-[#F4F6F8] px-1.5 text-[12px] font-bold text-[#334155]">
+            {sequence}
+          </span>
+        )}
       </td>
       <td className="border-b border-[#E3E8EE] px-3 py-2.5 align-middle">
         <span className={`block whitespace-nowrap text-[13px] font-bold leading-tight ${dateGreen ? "text-[#047857]" : "text-[#0F172A]"}`}>{dateLabel}</span>
@@ -72,8 +150,32 @@ export function MeetingRow({
             {row.initials}
           </span>
           <span className="min-w-0">
-            <span className="block truncate text-[14px] font-bold leading-tight text-[#0F172A]">{row.customer}</span>
-            <span className="block truncate text-[13px] font-normal leading-tight text-[#5B6778]">{row.phone || "—"}</span>
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-[14px] font-bold leading-tight text-[#0F172A]">{row.customer}</span>
+              <KindBadge row={row} />
+            </span>
+            {canExpand ? (
+              <button
+                type="button"
+                className={`mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D4ED8] hover:underline ${focusRing}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onToggleHistory?.();
+                }}
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  className={`h-3 w-3 transition-transform ${historyExpanded ? "rotate-90" : ""}`}
+                  fill="none"
+                  aria-hidden
+                >
+                  <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                {historyLoading ? "Loading…" : historyExpanded ? "Hide history" : `+${olderCount} history`}
+              </button>
+            ) : nested ? (
+              <span className="mt-0.5 block text-[11px] font-medium text-[#94A3B8]">Earlier attempt</span>
+            ) : null}
           </span>
         </div>
       </td>
@@ -101,18 +203,22 @@ export function MeetingRow({
       </td>
       <td className="border-b border-[#E3E8EE] px-3 py-2.5 align-middle">
         {delay ? (
-          <span className="inline-flex h-7 items-center whitespace-nowrap rounded-full bg-[#FEF3F2] px-2.5 text-[12px] font-bold text-[#B42318]">
+          <span className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#FECACA] bg-[#FEF3F2] px-2.5 text-[11.5px] font-bold text-[#B42318]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#DC2626]" aria-hidden />
             Delayed
           </span>
         ) : (
-          <span className="inline-flex h-7 items-center whitespace-nowrap rounded-full bg-[#F0FDF4] px-2.5 text-[12px] font-semibold text-[#15803D]">On time</span>
+          <span className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-2.5 text-[11.5px] font-semibold text-[#15803D]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" aria-hidden />
+            On time
+          </span>
         )}
       </td>
       <td className="border-b border-[#E3E8EE] px-3 py-2.5 align-middle">
         <StatusChip tone={progress} />
       </td>
       <td className="border-b border-[#E3E8EE] px-3 py-2.5 align-middle">
-        <RowActionsMenu customer={row.customer} onView={onView} onReschedule={onReschedule} />
+        {nested ? null : <RowActionsMenu customer={row.customer} onView={onView} onReschedule={onReschedule} />}
       </td>
     </tr>
   );

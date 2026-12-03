@@ -42,6 +42,13 @@ export const dashboardSidebarSections: QuickAccessParentItem[] = [
         icon: "chart",
         href: "/Insights",
       },
+      {
+        id: "crm-recording-call-logs",
+        label: "Recording & Call Logs",
+        description: "Call activity summary & HUB recordings",
+        icon: "call-logs",
+        href: "/recording-call-logs",
+      },
     ],
   },
   {
@@ -59,6 +66,13 @@ export const dashboardSidebarSections: QuickAccessParentItem[] = [
       },
       { id: "presales-my-leads", label: "My Leads", description: "Presales team pipeline & month totals", icon: "chart", href: "/presales-leads" },
       { id: "presales-create-lead", label: "Create Lead", description: "Add new lead manually", icon: "plus", href: "/create-lead" },
+      {
+        id: "presales-executive-manage",
+        label: "Presales Executive Manage",
+        description: "View & manage executives under you",
+        icon: "users",
+        href: "/presales-executives",
+      },
     ],
   },
   {
