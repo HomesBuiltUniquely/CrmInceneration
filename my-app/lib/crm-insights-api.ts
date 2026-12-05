@@ -14,6 +14,15 @@ export type InsightsKpiMetric = {
   changePercent?: number | null;
   changeAbsolute?: number | null;
   progressRatio?: number | null;
+  /**
+   * Deal count for money KPIs (token/booking). Punch-based when countDateBasis is punch.
+   * Prefer over separate tokenCount / bookingCount on the money tile.
+   */
+  count?: number | null;
+  /** Money window basis — usually recognition for token/booking ₹. */
+  dateBasis?: "recognition" | "punch" | string | null;
+  /** Count window basis — punch for token/booking deal counts. */
+  countDateBasis?: "recognition" | "punch" | string | null;
 };
 
 export type InsightsFunnelStage = {
@@ -82,7 +91,20 @@ export type InsightsTeamMember = {
   name: string;
   role: string;
   leads: number;
+  /**
+   * Appointments booked in the Insights window (`Appointment.createdAt`).
+   * Same number as `scheduled` — kept as the old Meetings alias.
+   */
   meetings: number;
+  /** Prefer this for the Scheduled column; equals `meetings` when Hub sends both. */
+  scheduled: number;
+  /**
+   * Distinct real Pre-10 leads with meeting startTime in the window.
+   * Test excluded; DRR is not included.
+   */
+  pre10Successful: number;
+  /** QA/dummy Pre-10 only — never add into Meeting successful. */
+  pre10SuccessfulTest: number;
   proposals: number;
   closed: number;
   /**
@@ -103,6 +125,17 @@ export type InsightsTeamMember = {
   targetIncentive?: number;
   achievedIncentive?: number;
   payoff?: number;
+};
+
+/** Once on the dashboard — documents Scheduled / Meeting successful field bases. */
+export type InsightsTeamPerformanceMeta = {
+  scheduledField?: string;
+  scheduledAlias?: string;
+  scheduleDateBasis?: string;
+  pre10SuccessfulField?: string;
+  successfulDateBasis?: string;
+  successfulCountBasis?: string;
+  excludesTestData?: boolean;
 };
 
 export type InsightsChartPoint = {
@@ -252,6 +285,10 @@ export type InsightsDashboard = {
     tokenValue?: InsightsKpiMetric | null;
     bookingValue?: InsightsKpiMetric | null;
     grossBooking?: InsightsKpiMetric | null;
+    /** Punch-based token deal count (fallback when tokenValue.count omitted). */
+    tokenCount?: InsightsKpiMetric | null;
+    /** Punch-based booking deal count (fallback when bookingValue.count omitted). */
+    bookingCount?: InsightsKpiMetric | null;
   };
   salesFunnel: InsightsFunnelStage[];
   lostFunnel?: {
@@ -275,6 +312,7 @@ export type InsightsDashboard = {
   };
   stageVelocity: InsightsStageVelocity[];
   teamPerformance: InsightsTeamMember[];
+  teamPerformanceMeta?: InsightsTeamPerformanceMeta | null;
   leadsOverTime: {
     changePercent?: number | null;
     points: InsightsChartPoint[];
@@ -336,18 +374,17 @@ export type ConversionCard = {
   tone: InsightsTone;
   /** Hub formula numerator (successful / bookings / closed) — total. */
   numerator?: number;
-  /** Hub formula denominator (scheduled / meetings / leads) — total. */
+  /** Hub formula denominator (leads / successful) — event window. */
   denominator?: number;
-  /** Hub-ready total count text e.g. `112 / 200` — do not recompute. */
+  /** Hub-ready total count text e.g. `33 / 518` — do not recompute. */
   countLabel?: string;
   /**
-   * Hub funnel prose e.g. `112 successful from 200 scheduled`.
-   * Prefer over `countLabel` on the TOTAL face — do not invent on FE.
+   * Hub funnel prose e.g. `33 successful from 518 leads`.
+   * Prefer over inventing math on the event-window face.
    */
   countDetail?: string;
   /**
-   * Conversion card only — Hub `5 closed from 109 meetings`
-   * (closed set always reached meeting).
+   * @deprecated Event window conversion proof is `countDetail` (bookings ÷ leads).
    */
   meetingToClosedLabel?: string;
   formula?: string;
@@ -361,27 +398,37 @@ export type ConversionCard = {
   denominatorOld?: number;
 };
 
-/** Lead → Meeting: Pre-10 Successful ÷ Pre-10 Scheduled (DRR excluded). */
+/** Lead → Meeting: Meeting Successful events in window ÷ leads created in window. */
 export type LeadToMeetingCard = ConversionCard & {
   cardKey: "leadToMeeting";
-  /** Compat: scheduled count (Pre-10). */
+  /** Compat alias — often equals successfulCount under event window. */
   meetingCount: number;
-  /** Compat: often unused after scheduled/successful metric. */
-  leadCount?: number;
+  /** Leads created in the selected date range. */
+  leadCount: number;
+  /** Meeting Successful events in range (DRR excluded). */
   successfulCount: number;
-  scheduledCount: number;
-  successfulTotal?: number;
-  successfulNew?: number;
-  successfulOld?: number;
-  scheduledTotal?: number;
-  scheduledNew?: number;
-  scheduledOld?: number;
-  /** e.g. `200 scheduled · 150 new · 50 old` */
-  scheduledLabel?: string;
-  /** e.g. `112 successful · 90 new · 22 old` */
-  successfulLabel?: string;
-  metric?: "pre10_scheduled_to_successful" | string;
+  /** @deprecated Event window uses leadCount as denominator. */
+  scheduledCount?: number;
+  metric?: "meeting_successful_event_in_window" | string;
   excludesDrr?: boolean;
+};
+
+export type MeetingToBookingCard = ConversionCard & {
+  cardKey: "meetingToBooking";
+  /** Compat: same as successfulCount under event window. */
+  meetingCount: number;
+  bookingCount: number;
+  successfulCount?: number;
+  dateBasis?: "punch" | string;
+};
+
+export type ConversionPerfCard = ConversionCard & {
+  cardKey: "conversion";
+  leadCount: number;
+  /** Punch bookings in range (also closedCount alias). */
+  bookingCount?: number;
+  closedCount: number;
+  dateBasis?: "punch" | string;
 };
 
 /** Shared window-total funnel labels from Hub `performanceCards.counts.funnel`. */
@@ -408,11 +455,15 @@ export type TotalLeadsCard = {
   cardKey: "totalLeads";
   title: string;
   displayTitle?: string;
-  /** Total leads = new + old (Hub). */
+  /** Leads created in the selected date range (event window). */
   value: number;
   leadCount?: number;
-  newCount: number;
-  oldCount: number;
+  /** e.g. `518 leads` — prefer over new/old. */
+  countLabel?: string;
+  /** @deprecated Event window has no new/old split. */
+  newCount?: number;
+  /** @deprecated Event window has no new/old split. */
+  oldCount?: number;
   variancePercent?: number;
   varianceLabel?: string;
   trend?: InsightsTrend;
@@ -431,7 +482,7 @@ export type PerformanceCards = {
     leads: number;
     leadsNew?: number;
     leadsOld?: number;
-    /** Alias of Pre-10 scheduled (compat). */
+    /** Compat — prefer counts.successful under event window. */
     meetings: number;
     meetingsNew?: number;
     meetingsOld?: number;
@@ -450,13 +501,15 @@ export type PerformanceCards = {
     /** Hub funnel labels — prefer for TOTAL-face count lines. */
     funnel?: PerformanceFunnelCounts;
   };
+  /** Hub event-window marker when present. */
+  cohort?: { mode?: "event_window" | string };
   cards: {
     bookingValue: BookingValueCard;
     weightedPipeline: WeightedPipelineCard;
     totalLeads: TotalLeadsCard;
     leadToMeeting: LeadToMeetingCard;
-    meetingToBooking: ConversionCard & { meetingCount: number; bookingCount: number };
-    conversion: ConversionCard & { leadCount: number; closedCount: number };
+    meetingToBooking: MeetingToBookingCard;
+    conversion: ConversionPerfCard;
   };
 };
 
@@ -1480,7 +1533,7 @@ function normalizeTeamPerformanceMember(
   const leads = asMetricCount(
     firstPresent(pick("leads", "leadCount", "leadsCount", "lead_count", "totalLeads")),
   );
-  const meetings = asMetricCount(
+  const meetingsAlias = asMetricCount(
     firstPresent(
       pick(
         "meetings",
@@ -1488,6 +1541,34 @@ function normalizeTeamPerformanceMember(
         "meetingsCount",
         "meeting_count",
         "appointments",
+      ),
+    ),
+  );
+  const scheduledRaw = firstPresent(
+    pick("scheduled", "scheduledCount", "scheduled_count"),
+  );
+  // scheduled preferred; meetings is the same Hub number (old key).
+  const scheduled =
+    scheduledRaw != null ? asMetricCount(scheduledRaw) : meetingsAlias;
+  const meetings = scheduled;
+  const pre10Successful = asMetricCount(
+    firstPresent(
+      pick(
+        "pre10Successful",
+        "pre10_successful",
+        "meetingSuccessful",
+        "meeting_successful",
+        "pre10MeetingSuccessful",
+      ),
+    ),
+  );
+  const pre10SuccessfulTest = asMetricCount(
+    firstPresent(
+      pick(
+        "pre10SuccessfulTest",
+        "pre10_successful_test",
+        "meetingSuccessfulTest",
+        "meeting_successful_test",
       ),
     ),
   );
@@ -1560,6 +1641,9 @@ function normalizeTeamPerformanceMember(
     role: asStr(m.role ?? m.userRole),
     leads,
     meetings,
+    scheduled,
+    pre10Successful,
+    pre10SuccessfulTest,
     proposals,
     closed,
     closedValue,
@@ -1597,6 +1681,37 @@ function normalizeTeamPerformanceMember(
   };
 }
 
+function normalizeTeamPerformanceMeta(
+  raw: unknown,
+): InsightsTeamPerformanceMeta | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const text = (value: unknown) => {
+    const s = typeof value === "string" ? value.trim() : "";
+    return s || undefined;
+  };
+  return {
+    scheduledField: text(o.scheduledField ?? o.scheduled_field),
+    scheduledAlias: text(o.scheduledAlias ?? o.scheduled_alias),
+    scheduleDateBasis: text(o.scheduleDateBasis ?? o.schedule_date_basis),
+    pre10SuccessfulField: text(
+      o.pre10SuccessfulField ?? o.pre10_successful_field,
+    ),
+    successfulDateBasis: text(
+      o.successfulDateBasis ?? o.successful_date_basis,
+    ),
+    successfulCountBasis: text(
+      o.successfulCountBasis ?? o.successful_count_basis,
+    ),
+    excludesTestData:
+      typeof o.excludesTestData === "boolean"
+        ? o.excludesTestData
+        : typeof o.excludes_test_data === "boolean"
+          ? o.excludes_test_data
+          : undefined,
+  };
+}
+
 function asStr(value: unknown, fallback = ""): string {
   if (value == null) return fallback;
   return String(value);
@@ -1604,11 +1719,24 @@ function asStr(value: unknown, fallback = ""): string {
 
 function normalizeKpi(raw: unknown): InsightsKpiMetric {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const countRaw = o.count;
   return {
     value: asNum(o.value),
     changePercent: o.changePercent == null ? null : asNum(o.changePercent),
     changeAbsolute: o.changeAbsolute == null ? null : asNum(o.changeAbsolute),
     progressRatio: asNum(o.progressRatio),
+    count:
+      countRaw == null || countRaw === ""
+        ? null
+        : asNum(countRaw),
+    dateBasis:
+      o.dateBasis == null && o.date_basis == null
+        ? null
+        : asStr(o.dateBasis ?? o.date_basis),
+    countDateBasis:
+      o.countDateBasis == null && o.count_date_basis == null
+        ? null
+        : asStr(o.countDateBasis ?? o.count_date_basis),
   };
 }
 
@@ -1729,29 +1857,6 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       ),
     ),
   );
-  // Pre-10 scheduled is the Lead→Meeting denominator and Meeting→Booking denominator.
-  const scheduledCount = asNum(
-    counts.scheduled,
-    asNum(
-      leadToMeeting.scheduledCount,
-      asNum(
-        leadToMeeting.scheduledTotal,
-        asNum(
-          leadToMeeting.denominator,
-          asNum(
-            counts.meetings,
-            asNum(
-              leadToMeeting.meetingCount,
-              asNum(
-                meetingToBooking.meetingCount,
-                asNum(leadMeetingParsedEarly?.den, meetingBookingParsedEarly?.den ?? 0),
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
   const successfulCount = asNum(
     counts.successful,
     asNum(
@@ -1760,22 +1865,37 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
         leadToMeeting.successfulTotal,
         asNum(
           leadToMeeting.numerator,
-          asNum(leadMeetingParsedEarly?.num, 0),
+          asNum(
+            meetingToBooking.successfulCount,
+            asNum(meetingToBooking.meetingCount, leadMeetingParsedEarly?.num ?? 0),
+          ),
         ),
       ),
     ),
   );
-  // `meetings*` stays as scheduled alias for Meeting→Booking + older callers.
-  const meetingsCount = asNum(counts.meetings, scheduledCount);
+  // Legacy scheduled fields kept for older Hub payloads only.
+  const scheduledCount = asNum(
+    counts.scheduled,
+    asNum(leadToMeeting.scheduledCount, asNum(counts.meetings, successfulCount)),
+  );
+  // Event window: meetings* alias successful (Meeting→Booking denominator).
+  const meetingsCount = asNum(counts.meetings, successfulCount);
   const bookingsCount = asNum(
     counts.bookings,
-    asNum(meetingToBooking.bookingCount, meetingBookingParsedEarly?.num ?? 0),
+    asNum(
+      meetingToBooking.bookingCount,
+      asNum(conversion.bookingCount, meetingBookingParsedEarly?.num ?? 0),
+    ),
   );
+  // Conversion numerator = punch bookings (closedCount is alias).
   const closedWonCount = asNum(
     counts.closedWon ?? counts.closed_won,
     asNum(
-      conversion.closedCount,
-      asNum(conversion.numerator, conversionParsedEarly?.num ?? 0),
+      conversion.bookingCount,
+      asNum(
+        conversion.closedCount,
+        asNum(conversion.numerator, asNum(bookingsCount, conversionParsedEarly?.num ?? 0)),
+      ),
     ),
   );
 
@@ -1902,6 +2022,7 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
   const closedWonNew = closedWonSplit.newCount;
   const closedWonOld = closedWonSplit.oldCount;
 
+  // Event window: successful ÷ leads created in range.
   const leadMeetingNum = asNum(
     leadToMeeting.numerator,
     asNum(leadToMeeting.successfulCount, asNum(successfulCount, leadMeetingParsedEarly?.num ?? 0)),
@@ -1909,10 +2030,11 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
   const leadMeetingDen = asNum(
     leadToMeeting.denominator,
     asNum(
-      leadToMeeting.scheduledCount,
-      asNum(scheduledCount, leadMeetingParsedEarly?.den ?? 0),
+      leadToMeeting.leadCount,
+      asNum(leadsCount, leadMeetingParsedEarly?.den ?? 0),
     ),
   );
+  // Event window: punch bookings ÷ successful.
   const meetingBookingNum = asNum(
     meetingToBooking.numerator,
     asNum(
@@ -1923,15 +2045,22 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
   const meetingBookingDen = asNum(
     meetingToBooking.denominator,
     asNum(
-      meetingToBooking.meetingCount,
-      asNum(meetingsCount, meetingBookingParsedEarly?.den ?? 0),
+      meetingToBooking.successfulCount,
+      asNum(
+        meetingToBooking.meetingCount,
+        asNum(successfulCount, asNum(meetingsCount, meetingBookingParsedEarly?.den ?? 0)),
+      ),
     ),
   );
+  // Event window: punch bookings ÷ leads created.
   const conversionNum = asNum(
     conversion.numerator,
     asNum(
-      conversion.closedCount,
-      asNum(closedWonCount, conversionParsedEarly?.num ?? 0),
+      conversion.bookingCount,
+      asNum(
+        conversion.closedCount,
+        asNum(bookingsCount, asNum(closedWonCount, conversionParsedEarly?.num ?? 0)),
+      ),
     ),
   );
   const conversionDen = asNum(
@@ -2049,11 +2178,24 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
   const totalLeadsNew = leadsNew;
   const totalLeadsOld = leadsOld;
 
+  const cohortRaw =
+    wrapped.cohort && typeof wrapped.cohort === "object"
+      ? (wrapped.cohort as Record<string, unknown>)
+      : root.cohort && typeof root.cohort === "object"
+        ? (root.cohort as Record<string, unknown>)
+        : null;
+
   return {
     targets: {
       bookingValueInr: bookingTargetInr,
       leadToMeetingPercent: leadTarget,
       meetingToBookingPercent: meetingTarget,
+    },
+    cohort: {
+      mode: hubLabel(
+        cohortRaw?.mode,
+        "event_window",
+      ) as NonNullable<PerformanceCards["cohort"]>["mode"],
     },
     counts: {
       leads: leadsCount,
@@ -2131,6 +2273,10 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
         ),
         value: totalLeadsValue,
         leadCount: asNum(totalLeadsCard.leadCount, totalLeadsValue),
+        countLabel: hubCountDetail(
+          totalLeadsCard.countLabel ?? totalLeadsCard.count_label,
+          `${formatInsightsCount(totalLeadsValue)} leads`,
+        ),
         newCount: totalLeadsNew,
         oldCount: totalLeadsOld,
         variancePercent: asNum(totalLeadsCard.variancePercent),
@@ -2161,32 +2307,13 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
         targetPercent: asNum(leadToMeeting.targetPercent, leadTarget),
         variancePercent: asNum(leadToMeeting.variancePercent),
         varianceLabel: hubLabel(leadToMeeting.varianceLabel, "0%"),
-        leadCount: asNum(leadToMeeting.leadCount, leadsCount),
-        meetingCount: asNum(
-          leadToMeeting.meetingCount,
-          asNum(leadToMeeting.scheduledCount, leadMeetingDen),
-        ),
+        leadCount: leadMeetingDen,
+        meetingCount: asNum(leadToMeeting.meetingCount, leadMeetingNum),
         successfulCount: leadMeetingNum,
-        scheduledCount: leadMeetingDen,
-        successfulTotal: asNum(leadToMeeting.successfulTotal, leadMeetingNum),
-        successfulNew: leadMeetingNumNew,
-        successfulOld: leadMeetingNumOld,
-        scheduledTotal: asNum(leadToMeeting.scheduledTotal, leadMeetingDen),
-        scheduledNew: leadMeetingDenNew,
-        scheduledOld: leadMeetingDenOld,
-        successfulLabel: hubCountDetail(
-          leadToMeeting.successfulLabel,
-          leadToMeeting.successful_label,
-          `${formatInsightsCount(leadMeetingNum)} successful · ${formatInsightsCount(leadMeetingNumNew)} new · ${formatInsightsCount(leadMeetingNumOld)} old`,
-        ),
-        scheduledLabel: hubCountDetail(
-          leadToMeeting.scheduledLabel,
-          leadToMeeting.scheduled_label,
-          `${formatInsightsCount(leadMeetingDen)} scheduled · ${formatInsightsCount(leadMeetingDenNew)} new · ${formatInsightsCount(leadMeetingDenOld)} old`,
-        ),
+        scheduledCount: asNum(leadToMeeting.scheduledCount, scheduledCount),
         metric: hubLabel(
           leadToMeeting.metric,
-          "pre10_scheduled_to_successful",
+          "meeting_successful_event_in_window",
         ) as LeadToMeetingCard["metric"],
         excludesDrr:
           leadToMeeting.excludesDrr === true ||
@@ -2207,12 +2334,12 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
         ),
         countDetail: hubCountDetail(
           leadToMeeting.countDetail ?? leadToMeeting.count_detail,
-          `${formatInsightsCount(leadMeetingNum)} successful from ${formatInsightsCount(leadMeetingDen)} scheduled`,
+          `${formatInsightsCount(leadMeetingNum)} successful from ${formatInsightsCount(leadMeetingDen)} leads`,
           leadToMeeting.countLabel ?? leadToMeeting.count_label,
         ),
         formula: hubLabel(
           leadToMeeting.formula,
-          "pre10 successful / pre10 scheduled",
+          "meeting successful events / leads created",
         ),
         trend: asTrend(leadToMeeting.trend),
         status: asCardStatus(leadToMeeting.status),
@@ -2238,6 +2365,14 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
         varianceLabel: hubLabel(meetingToBooking.varianceLabel, "0% VAR"),
         meetingCount: asNum(meetingToBooking.meetingCount, meetingBookingDen),
         bookingCount: asNum(meetingToBooking.bookingCount, meetingBookingNum),
+        successfulCount: asNum(
+          meetingToBooking.successfulCount,
+          meetingBookingDen,
+        ),
+        dateBasis: hubLabel(
+          meetingToBooking.dateBasis ?? meetingToBooking.date_basis,
+          "punch",
+        ),
         numerator: meetingBookingNum,
         denominator: meetingBookingDen,
         numeratorNew: meetingBookingNumNew,
@@ -2251,9 +2386,13 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
         ),
         countDetail: hubCountDetail(
           meetingToBooking.countDetail ?? meetingToBooking.count_detail,
+          `${formatInsightsCount(meetingBookingNum)} bookings from ${formatInsightsCount(meetingBookingDen)} successful`,
           meetingToBooking.countLabel ?? meetingToBooking.count_label,
         ),
-        formula: hubLabel(meetingToBooking.formula, "bookings / meetings"),
+        formula: hubLabel(
+          meetingToBooking.formula,
+          "punch bookings / meeting successful",
+        ),
         trend: asTrend(meetingToBooking.trend),
         status: asCardStatus(meetingToBooking.status),
         tone: asTone(meetingToBooking.tone),
@@ -2288,7 +2427,15 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
           ? hubLabel(conversion.varianceLabel, "0%")
           : "",
         leadCount: asNum(conversion.leadCount, conversionDen),
-        closedCount: asNum(conversion.closedCount, conversionNum),
+        bookingCount: asNum(conversion.bookingCount, conversionNum),
+        closedCount: asNum(
+          conversion.closedCount,
+          asNum(conversion.bookingCount, conversionNum),
+        ),
+        dateBasis: hubLabel(
+          conversion.dateBasis ?? conversion.date_basis,
+          "punch",
+        ),
         numerator: conversionNum,
         denominator: conversionDen,
         numeratorNew: conversionNumNew,
@@ -2302,13 +2449,14 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
         ),
         countDetail: hubCountDetail(
           conversion.countDetail ?? conversion.count_detail,
+          `${formatInsightsCount(conversionNum)} bookings from ${formatInsightsCount(conversionDen)} leads`,
           conversion.countLabel ?? conversion.count_label,
         ),
         meetingToClosedLabel: hubCountDetail(
           conversion.meetingToClosedLabel ??
             conversion.meeting_to_closed_label,
         ),
-        formula: hubLabel(conversion.formula, "closedWon / leads"),
+        formula: hubLabel(conversion.formula, "punch bookings / leads created"),
         trend: asTrend(conversion.trend),
         status: asCardStatus(conversion.status),
         tone: asTone(conversion.tone),
@@ -2480,19 +2628,21 @@ function normalizePerformanceFunnel(
       o.lead_to_meeting_label,
       leadToMeeting.countDetail,
       leadToMeeting.count_detail,
-      `${formatInsightsCount(successful)} successful from ${formatInsightsCount(scheduled)} scheduled`,
+      `${formatInsightsCount(successful)} successful from ${formatInsightsCount(asNum(o.leads, leads))} leads`,
     ),
     meetingToBookingLabel: hubCountDetail(
       o.meetingToBookingLabel,
       o.meeting_to_booking_label,
       meetingToBooking.countDetail,
       meetingToBooking.count_detail,
+      `${formatInsightsCount(asNum(o.bookings, bookings))} bookings from ${formatInsightsCount(successful)} successful`,
     ),
     conversionLabel: hubCountDetail(
       o.conversionLabel,
       o.conversion_label,
       conversion.countDetail,
       conversion.count_detail,
+      `${formatInsightsCount(asNum(o.bookings, asNum(o.closedWon ?? o.closed_won, closedWon)))} bookings from ${formatInsightsCount(asNum(o.leads, leads))} leads`,
     ),
     meetingToClosedLabel: hubCountDetail(
       o.meetingToClosedLabel,
@@ -2810,6 +2960,10 @@ export function normalizeInsightsDashboard(raw: unknown): InsightsDashboard {
       tokenValue: normalizeOptionalKpi(kpis.tokenValue),
       bookingValue: normalizeOptionalKpi(kpis.bookingValue),
       grossBooking: normalizeOptionalKpi(kpis.grossBooking),
+      tokenCount: normalizeOptionalKpi(kpis.tokenCount ?? kpis.token_count),
+      bookingCount: normalizeOptionalKpi(
+        kpis.bookingCount ?? kpis.booking_count,
+      ),
     },
     salesFunnel: asArray<Record<string, unknown>>(r.salesFunnel).map((s) => ({
       stageKey: asStr(s.stageKey),
@@ -2847,6 +3001,9 @@ export function normalizeInsightsDashboard(raw: unknown): InsightsDashboard {
       trendDays: asNum(v.trendDays),
     })),
     teamPerformance: teamRaw.map((m) => normalizeTeamPerformanceMember(m)),
+    teamPerformanceMeta: normalizeTeamPerformanceMeta(
+      r.teamPerformanceMeta ?? r.team_performance_meta,
+    ),
     leadsOverTime: {
       changePercent:
         leadsOt.changePercent == null ? null : asNum(leadsOt.changePercent),
@@ -3081,15 +3238,37 @@ export const EMPTY_INSIGHTS_DASHBOARD: InsightsDashboard = {
     pipelineValue: { value: 0, changeAbsolute: 0, progressRatio: 0 },
     closedWon: { value: 0, changePercent: 0, progressRatio: 0 },
     conversionPercent: { value: 0, changePercent: 0, progressRatio: 0 },
-    tokenValue: { value: 0, changeAbsolute: 0, progressRatio: 0 },
-    bookingValue: { value: 0, changeAbsolute: 0, progressRatio: 0 },
+    tokenValue: {
+      value: 0,
+      changeAbsolute: 0,
+      progressRatio: 0,
+      count: 0,
+      dateBasis: "recognition",
+      countDateBasis: "punch",
+    },
+    bookingValue: {
+      value: 0,
+      changeAbsolute: 0,
+      progressRatio: 0,
+      count: 0,
+      dateBasis: "recognition",
+      countDateBasis: "punch",
+    },
     grossBooking: { value: 0, changeAbsolute: 0, progressRatio: 0 },
+    tokenCount: { value: 0, changePercent: 0, progressRatio: 0, dateBasis: "punch" },
+    bookingCount: {
+      value: 0,
+      changePercent: 0,
+      progressRatio: 0,
+      dateBasis: "punch",
+    },
   },
   salesFunnel: [],
   revenueDistribution: { phases: [], observation: null },
   dropReasons: { total: 0, items: [] },
   stageVelocity: [],
   teamPerformance: [],
+  teamPerformanceMeta: null,
   leadsOverTime: { changePercent: 0, points: [] },
   conversionTrend: { changePercent: 0, points: [] },
   closedBreakdown: null,
@@ -3118,6 +3297,7 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
     leadToMeetingPercent: 75,
     meetingToBookingPercent: 40,
   },
+  cohort: { mode: "event_window" },
   counts: {
     leads: 0,
     leadsNew: 0,
@@ -3148,6 +3328,9 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
       successfulOld: 0,
       bookings: 0,
       closedWon: 0,
+      leadToMeetingLabel: "0 successful from 0 leads",
+      meetingToBookingLabel: "0 bookings from 0 successful",
+      conversionLabel: "0 bookings from 0 leads",
     },
   },
   cards: {
@@ -3182,8 +3365,7 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
       displayTitle: "TOTAL LEADS",
       value: 0,
       leadCount: 0,
-      newCount: 0,
-      oldCount: 0,
+      countLabel: "0 leads",
       variancePercent: 0,
       varianceLabel: "0%",
       trend: "flat",
@@ -3202,26 +3384,13 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
       leadCount: 0,
       meetingCount: 0,
       successfulCount: 0,
-      scheduledCount: 0,
-      successfulTotal: 0,
-      successfulNew: 0,
-      successfulOld: 0,
-      scheduledTotal: 0,
-      scheduledNew: 0,
-      scheduledOld: 0,
-      successfulLabel: "0 successful · 0 new · 0 old",
-      scheduledLabel: "0 scheduled · 0 new · 0 old",
-      metric: "pre10_scheduled_to_successful",
+      metric: "meeting_successful_event_in_window",
       excludesDrr: true,
       numerator: 0,
       denominator: 0,
-      numeratorNew: 0,
-      denominatorNew: 0,
-      numeratorOld: 0,
-      denominatorOld: 0,
       countLabel: "0 / 0",
-      countDetail: "0 successful from 0 scheduled",
-      formula: "pre10 successful / pre10 scheduled",
+      countDetail: "0 successful from 0 leads",
+      formula: "meeting successful events / leads created",
       trend: "flat",
       status: "behind",
       tone: "neutral",
@@ -3236,14 +3405,13 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
       varianceLabel: "0% VAR",
       meetingCount: 0,
       bookingCount: 0,
+      successfulCount: 0,
+      dateBasis: "punch",
       numerator: 0,
       denominator: 0,
-      numeratorNew: 0,
-      denominatorNew: 0,
-      numeratorOld: 0,
-      denominatorOld: 0,
       countLabel: "0 / 0",
-      countDetail: undefined,
+      countDetail: "0 bookings from 0 successful",
+      formula: "punch bookings / meeting successful",
       trend: "flat",
       status: "behind",
       tone: "neutral",
@@ -3257,16 +3425,15 @@ export const EMPTY_PERFORMANCE_CARDS: PerformanceCards = {
       variancePercent: Number.NaN,
       varianceLabel: "",
       leadCount: 0,
+      bookingCount: 0,
       closedCount: 0,
+      dateBasis: "punch",
       numerator: 0,
       denominator: 0,
-      numeratorNew: 0,
-      denominatorNew: 0,
-      numeratorOld: 0,
-      denominatorOld: 0,
       countLabel: "0 / 0",
-      countDetail: undefined,
+      countDetail: "0 bookings from 0 leads",
       meetingToClosedLabel: undefined,
+      formula: "punch bookings / leads created",
       trend: "flat",
       status: "behind",
       tone: "neutral",

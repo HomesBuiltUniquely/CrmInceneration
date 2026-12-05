@@ -366,9 +366,7 @@ export default function InsightsPerformanceCards({
   const tokenMeta =
     kpis.tokenValue?.changeAbsolute != null
       ? formatInsightsChangeAbsolute(kpis.tokenValue.changeAbsolute)
-      : tokenMetrics?.tokenCount != null
-        ? `${tokenMetrics.tokenCount} tokens`
-        : "Token deals";
+      : "Token deals";
   const grossMeta =
     kpis.grossBooking?.changeAbsolute != null
       ? formatInsightsChangeAbsolute(kpis.grossBooking.changeAbsolute)

@@ -15,6 +15,7 @@ import {
   loadMeetingBoard,
   meetingBoardQueryFromSearchParams,
   type MeetingBoardQuery,
+  type MeetingBoardSummary,
 } from "@/lib/meeting-management-api";
 import { meetingIso, startOfMeetingBoardToday, type MeetingRecord } from "@/lib/meeting-management-data";
 import ScheduleHubMeetingModal, { type ScheduleHubMeetingConfirmPayload } from "../CrmLeadDetails/ScheduleHubMeetingModal";
@@ -77,6 +78,7 @@ function MeetingManagementClientInner() {
   const [ready, setReady] = useState(false);
   const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
   const [quoteSentMeetings, setQuoteSentMeetings] = useState<MeetingRecord[]>([]);
+  const [boardSummary, setBoardSummary] = useState<MeetingBoardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -167,10 +169,39 @@ function MeetingManagementClientInner() {
 
   const showMeetingSuccessful = () => {
     const sp = new URLSearchParams(window.location.search);
-    const on = sp.get("meetingSuccessful") === "1";
-    if (board === "table" && on) sp.delete("meetingSuccessful");
-    else {
+    const on =
+      sp.get("meetingSuccessful") === "1" &&
+      (sp.get("meetingKinds") ?? "") === "PRE10";
+    if (board === "table" && on) {
+      sp.delete("meetingSuccessful");
+      sp.delete("meetingKinds");
+    } else {
       sp.set("meetingSuccessful", "1");
+      sp.set("meetingKinds", "PRE10");
+      sp.delete("tab");
+      sp.delete("quoteSent");
+      sp.delete("quoteDelayed");
+      sp.delete("page");
+    }
+    const qs = sp.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    if (board !== "table") {
+      setViewDir(-1);
+      setBoard("table");
+    }
+  };
+
+  const showDrrMeetingSuccessful = () => {
+    const sp = new URLSearchParams(window.location.search);
+    const on =
+      sp.get("meetingSuccessful") === "1" &&
+      (sp.get("meetingKinds") ?? "") === "DRR";
+    if (board === "table" && on) {
+      sp.delete("meetingSuccessful");
+      sp.delete("meetingKinds");
+    } else {
+      sp.set("meetingSuccessful", "1");
+      sp.set("meetingKinds", "DRR");
       sp.delete("tab");
       sp.delete("quoteSent");
       sp.delete("quoteDelayed");
@@ -193,6 +224,8 @@ function MeetingManagementClientInner() {
       if (gen !== loadGen.current) return;
       setMeetings(boardData.meetings);
       setQuoteSentMeetings(boardData.quoteSentMeetings);
+      // Hub summary = full-window card counts (null clears stale fallback invent).
+      setBoardSummary(boardData.summary ?? null);
       setLoading(false);
       // Quote amounts fill in after the table is already visible.
       void enrichMeetingBoardQuotes(boardData).then((enriched) => {
@@ -204,6 +237,7 @@ function MeetingManagementClientInner() {
       if (gen !== loadGen.current) return;
       setMeetings([]);
       setQuoteSentMeetings([]);
+      setBoardSummary(null);
       const message = error instanceof Error ? error.message : "Could not load meetings from the server.";
       setLoadError(message);
       setToast({ id: Date.now(), message, tone: "error" });
@@ -294,6 +328,7 @@ function MeetingManagementClientInner() {
                   >
                     <MeetingCalendarView
                       meetings={meetings}
+                      boardSummary={boardSummary}
                       loading={loading}
                       loadError={loadError}
                       onReload={() => void refreshMeetings()}
@@ -302,6 +337,7 @@ function MeetingManagementClientInner() {
                       onShowQuoteSent={showQuoteSent}
                       onShowQuoteDelayed={showQuoteDelayed}
                       onShowMeetingSuccessful={showMeetingSuccessful}
+                      onShowDrrMeetingSuccessful={showDrrMeetingSuccessful}
                       onRescheduleMeeting={(meetingId) => {
                         const row = meetings.find((item) => String(item.id) === meetingId);
                         if (row) beginReschedule(row);
@@ -322,16 +358,18 @@ function MeetingManagementClientInner() {
                       <MeetingsPage
                         meetings={meetings}
                         quoteSentMeetings={quoteSentMeetings}
+                        boardSummary={boardSummary}
                         loading={loading}
                         loadError={loadError}
                         onShowCalendar={showCalendar}
                         onShowQuoteSent={showQuoteSent}
                         onShowQuoteDelayed={showQuoteDelayed}
                         onShowMeetingSuccessful={showMeetingSuccessful}
+                        onShowDrrMeetingSuccessful={showDrrMeetingSuccessful}
                         onView={setDetail}
                         onReschedule={beginReschedule}
                         onRetry={() => void refreshMeetings()}
-                  />
+                      />
                     </Suspense>
                   </motion.div>
                 )}

@@ -933,7 +933,14 @@ export default function InsightsClient1() {
         const leads = Number(m.leads) || 0;
         const closed = Number(m.closed) || 0;
         const proposals = Number(m.proposals) || 0;
-        const meetings = Number(m.meetings) || 0;
+        // Scheduled = Hub scheduled (fallback meetings). Do not invent from MM rows.
+        const scheduled =
+          m.scheduled != null && Number.isFinite(Number(m.scheduled))
+            ? Number(m.scheduled)
+            : Number(m.meetings) || 0;
+        const meetings = scheduled;
+        const pre10Successful = Number(m.pre10Successful) || 0;
+        const pre10SuccessfulTest = Number(m.pre10SuccessfulTest) || 0;
         // Hub Closed = TOKEN+BOOKING in window (same as Booking & Token). No FE max overlay.
         const hubConv = Number(m.conversionPercent);
         const conversionPercent =
@@ -953,6 +960,9 @@ export default function InsightsClient1() {
           ...m,
           leads,
           meetings,
+          scheduled,
+          pre10Successful,
+          pre10SuccessfulTest,
           proposals,
           closed,
           conversionPercent,

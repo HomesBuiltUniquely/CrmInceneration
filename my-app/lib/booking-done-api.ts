@@ -519,8 +519,8 @@ export async function fetchBookingTokenDeals(opts?: {
   /** ISO instant — filter by selected dateMode window (inclusive); custom range wins over dateRange */
   submittedFrom?: string;
   submittedTo?: string;
-  /** recognition (booking date) | punch (createdAt). Default Hub = recognition. */
-  dateMode?: "recognition" | "punch";
+  /** recognition | punch | all (union). Default Hub = recognition. */
+  dateMode?: "recognition" | "punch" | "all";
   submittedByRole?: string;
   assignee?: string;
   /** Manager + all SEs under them (active and inactive). Hub expands — do not FE-expand. */
