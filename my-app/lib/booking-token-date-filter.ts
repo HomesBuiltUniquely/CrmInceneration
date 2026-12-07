@@ -13,8 +13,9 @@ export type BookingDatePresetId =
  * Hub `dateMode` for Booking & Token deals:
  * - recognition / booking → Booking date (token taken / booking done / bookingDate)
  * - punch / created_at → Punch date (`createdAt`)
+ * - all / both / merge → recognition OR punch in range (deduped)
  */
-export type BookingDateMode = "recognition" | "punch";
+export type BookingDateMode = "recognition" | "punch" | "all";
 
 export type BookingDateFilterState = {
   preset: BookingDatePresetId;
@@ -166,7 +167,7 @@ export type BookingDateApiParams = {
   dateRange?: string;
   submittedFrom?: string;
   submittedTo?: string;
-  /** Hub deals: recognition (booking) | punch (createdAt). */
+  /** Hub deals: recognition (booking) | punch (createdAt) | all (union). */
   dateMode?: BookingDateMode;
 };
 
@@ -179,6 +180,9 @@ export function normalizeBookingDateMode(raw?: string | null): BookingDateMode {
     key === "submitted"
   ) {
     return "punch";
+  }
+  if (key === "all" || key === "both" || key === "merge" || key === "any") {
+    return "all";
   }
   return "recognition";
 }
@@ -209,46 +213,82 @@ export function bookingDateFilterApiParams(filter: BookingDateFilterState): Book
   return dateRange ? { dateRange, dateMode } : { dateMode };
 }
 
-/** Instant used for client-side safety filtering under the selected dateMode. */
+type DealDateFields = {
+  createdAt?: string | null;
+  submittedAt?: string | null;
+  bookingDate?: string | null;
+  tokenRecognitionDate?: string | null;
+  bookingRecognitionDate?: string | null;
+  bookingDoneDate?: string | null;
+  tokenTakenDate?: string | null;
+  tokenPaidDate?: string | null;
+  tenPercentPaidDate?: string | null;
+};
+
+function parseDealInstant(raw?: string | null): number | null {
+  const text = (raw ?? "").trim();
+  if (!text) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    return localYmdBounds(text, false).getTime();
+  }
+  const ms = new Date(text).getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function dealPunchInstant(deal: DealDateFields): number | null {
+  return parseDealInstant(deal.createdAt) ?? parseDealInstant(deal.submittedAt);
+}
+
+function dealRecognitionInstant(deal: DealDateFields): number | null {
+  return (
+    parseDealInstant(deal.tokenRecognitionDate) ??
+    parseDealInstant(deal.bookingRecognitionDate) ??
+    parseDealInstant(deal.bookingDoneDate) ??
+    parseDealInstant(deal.tenPercentPaidDate) ??
+    parseDealInstant(deal.tokenTakenDate) ??
+    parseDealInstant(deal.tokenPaidDate) ??
+    parseDealInstant(deal.bookingDate) ??
+    parseDealInstant(deal.createdAt) ??
+    parseDealInstant(deal.submittedAt)
+  );
+}
+
+/**
+ * Instant for sort / single-basis filter.
+ * `all` → later of recognition / punch (Hub sort basis).
+ */
 export function dealInstantForDateMode(
-  deal: {
-    createdAt?: string | null;
-    submittedAt?: string | null;
-    bookingDate?: string | null;
-    tokenRecognitionDate?: string | null;
-    bookingRecognitionDate?: string | null;
-    bookingDoneDate?: string | null;
-    tokenTakenDate?: string | null;
-    tokenPaidDate?: string | null;
-    tenPercentPaidDate?: string | null;
-  },
+  deal: DealDateFields,
   mode: BookingDateMode,
 ): number | null {
-  const parse = (raw?: string | null): number | null => {
-    const text = (raw ?? "").trim();
-    if (!text) return null;
-    if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
-      return localYmdBounds(text, false).getTime();
-    }
-    const ms = new Date(text).getTime();
-    return Number.isNaN(ms) ? null : ms;
-  };
+  if (mode === "punch") return dealPunchInstant(deal);
+  if (mode === "all") {
+    const recognition = dealRecognitionInstant(deal);
+    const punch = dealPunchInstant(deal);
+    if (recognition == null) return punch;
+    if (punch == null) return recognition;
+    return Math.max(recognition, punch);
+  }
+  return dealRecognitionInstant(deal);
+}
 
-  if (mode === "punch") {
-    return parse(deal.createdAt) ?? parse(deal.submittedAt);
+/** Whether a deal belongs in the selected window under the active dateMode. */
+export function dealMatchesDateModeWindow(
+  deal: DealDateFields,
+  mode: BookingDateMode,
+  fromMs: number,
+  toMs: number,
+): boolean {
+  const inWindow = (t: number | null) =>
+    t != null && t >= fromMs && t <= toMs;
+
+  if (mode === "all") {
+    return (
+      inWindow(dealRecognitionInstant(deal)) || inWindow(dealPunchInstant(deal))
+    );
   }
 
-  return (
-    parse(deal.tokenRecognitionDate) ??
-    parse(deal.bookingRecognitionDate) ??
-    parse(deal.bookingDoneDate) ??
-    parse(deal.tenPercentPaidDate) ??
-    parse(deal.tokenTakenDate) ??
-    parse(deal.tokenPaidDate) ??
-    parse(deal.bookingDate) ??
-    parse(deal.createdAt) ??
-    parse(deal.submittedAt)
-  );
+  return inWindow(dealInstantForDateMode(deal, mode));
 }
 
 /** @deprecated Prefer bookingDateFilterApiParams for Hub queries */
@@ -274,7 +314,9 @@ export function localCalendarMonthKey(now = new Date()): string {
 }
 
 export function bookingDateModeLabel(mode: BookingDateMode): string {
-  return mode === "punch" ? "Punch date" : "Booking date";
+  if (mode === "punch") return "Punch date";
+  if (mode === "all") return "All dates";
+  return "Booking date";
 }
 
 export function bookingDateFilterSummary(filter: BookingDateFilterState): string {

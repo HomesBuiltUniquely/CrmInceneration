@@ -23,6 +23,8 @@ export type BulkAssignPayload = {
   assignees: Array<{ userId: number; percentage?: number }>;
   reassignReason?: string;
   notifyCustomer?: boolean;
+  /** SUPER_ADMIN recovery pool: bypass monthly caps on Hub. */
+  recoveryPool?: boolean;
 };
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {

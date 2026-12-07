@@ -190,6 +190,9 @@ export type LeadRowModel = {
   /** Orange = presales pipeline, blue = sales pipeline (list journey column). */
   pipelineBadge?: "presales" | "sales";
   handedOffReadOnly?: boolean;
+  /** Recovery pool list: last known assignee for transfer reason / OWNER subline. */
+  recoveryLastAssignee?: string | null;
+  recoveryPoolStatus?: string;
 };
 
 function pickLeadScalar(lead: ApiLead, keys: string[]): unknown {
