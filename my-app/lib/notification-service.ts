@@ -899,6 +899,21 @@ export async function loadNotifications(
   const leadNotifications = filteredLeads.map((item, i) => mapRawLeadItem(item as RawLeadItem, i));
 
   all.push(...bookingNotifications, ...leadNotifications);
+
+  try {
+    const mentionRes = await fetch("/api/crm/lead-chat/mentions", {
+      headers: { Authorization: authHeader },
+      cache: "no-store",
+    });
+    if (mentionRes.ok) {
+      const mentionJson = (await mentionRes.json()) as { notifications?: NotificationItem[] };
+      if (Array.isArray(mentionJson.notifications)) {
+        all.push(...mentionJson.notifications);
+      }
+    }
+  } catch {
+    // Mention notices are optional if the chat store is unavailable.
+  }
   console.log(
     `${LOG_PREFIX} Added booking: ${bookingNotifications.length}, leads: ${leadNotifications.length} (after RBAC)`,
   );

@@ -603,6 +603,21 @@ h6 {
   animation: insights-substage-top-lift 0.48s cubic-bezier(0.34, 1.4, 0.64, 1) both;
 }
 
+[data-lead-chat] {
+  scrollbar-width: thin;
+  scrollbar-color: var(--crm-border-strong) transparent;
+}
+
+[data-lead-chat] *::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+[data-lead-chat] *::-webkit-scrollbar-thumb {
+  background: var(--crm-border-strong);
+  border-radius: 999px;
+}
+
 .insights-drop-reason-scroll,
 .insights-table-scroll {
   scrollbar-width: thin;

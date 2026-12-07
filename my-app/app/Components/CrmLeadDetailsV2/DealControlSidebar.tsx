@@ -107,10 +107,12 @@ export default function DealControlSidebar({
   onActivityClick,
   onMainSectionClick,
   activeSectionId: controlledActiveSectionId,
+  activityAlert = false,
 }: {
   onActivityClick?: () => void;
   onMainSectionClick?: (sectionId: DealControlSectionId) => void;
   activeSectionId?: DealControlSectionId;
+  activityAlert?: boolean;
 }) {
   const { lead } = useLeadDetailV2();
   const [activeSectionId, setActiveSectionId] = useState<DealControlSectionId>(
@@ -196,19 +198,28 @@ export default function DealControlSidebar({
         <nav className="mt-5 min-h-0 flex-1 space-y-1 overflow-y-auto" aria-label="Deal sections">
           {navItems.map((item) => {
             const isActive = activeSectionId === item.id;
+            const showAlert = item.id === "deal-activity" && activityAlert;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => scrollToSection(item.id)}
                 aria-current={isActive ? "true" : undefined}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left ${
+                className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left ${
                   isActive
                     ? "bg-white text-[#111827] shadow-sm"
                     : `text-[#6b7280] ${V2_BTN_NAV}`
                 }`}
               >
-                <NavIcon type={item.icon} active={isActive} />
+                <span className="relative inline-flex shrink-0">
+                  <NavIcon type={item.icon} active={isActive} />
+                  {showAlert ? (
+                    <span
+                      className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[#ef4444] ring-2 ring-[#f8fafc]"
+                      aria-label="Unread chat messages"
+                    />
+                  ) : null}
+                </span>
                 <span className={`text-[13px] ${isActive ? "font-bold" : "font-semibold"}`}>
                   {item.label}
                 </span>
