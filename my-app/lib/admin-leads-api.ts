@@ -421,28 +421,39 @@ export async function fetchAllAdminPoolRows(
   headers?: HeadersInit,
   maxPages = 80,
 ): Promise<{ rows: ApiLead[]; totalElements: number }> {
-  const pageSize = 500;
-  const rows: ApiLead[] = [];
-  let totalElements = 0;
-  let page = 0;
+  // One large page: the admin route already walks Hub, then slices.
+  // Asking for the full pool avoids repeating that walk once per 500 rows.
+  const pageSize = 50_000;
+  const first = await fetchAdminLeadsPage(
+    { ...input, page: 0, size: pageSize },
+    headers,
+    { preserveAllRows: true },
+  );
+  const rows: ApiLead[] = Array.isArray(first.content) ? [...first.content] : [];
+  const totalElements = Number(first.totalRowCount ?? first.totalElements ?? rows.length);
+  const totalPages = Math.max(1, Number(first.totalPages ?? 1));
+  if (
+    rows.length === 0 ||
+    totalPages <= 1 ||
+    (totalElements > 0 && rows.length >= totalElements) ||
+    rows.length < pageSize
+  ) {
+    return { rows, totalElements: Math.max(totalElements, rows.length) };
+  }
 
-  while (page < maxPages) {
-    const res = await fetchAdminLeadsPage(
-      { ...input, page, size: pageSize },
-      headers,
-      { preserveAllRows: true },
-    );
-    const chunk = Array.isArray(res.content) ? res.content : [];
-    if (page === 0) {
-      totalElements = Number(res.totalRowCount ?? res.totalElements ?? chunk.length);
-    }
+  const rest = await Promise.all(
+    Array.from({ length: Math.min(totalPages, maxPages) - 1 }, (_, index) =>
+      fetchAdminLeadsPage(
+        { ...input, page: index + 1, size: pageSize },
+        headers,
+        { preserveAllRows: true },
+      ),
+    ),
+  );
+  for (const page of rest) {
+    const chunk = Array.isArray(page.content) ? page.content : [];
     if (chunk.length === 0) break;
     rows.push(...chunk);
-    page += 1;
-    const totalPages = Math.max(1, Number(res.totalPages ?? 1));
-    if (page >= totalPages) break;
-    if (totalElements > 0 && rows.length >= totalElements) break;
-    if (chunk.length < pageSize) break;
   }
 
   return {
@@ -1053,7 +1064,7 @@ export async function fetchAdminLeadsPage(
 ): Promise<SpringPage<ApiLead>> {
   const qs = new URLSearchParams();
   qs.set("page", String(input.page));
-  qs.set("size", String(Math.min(500, Math.max(1, input.size))));
+  qs.set("size", String(Math.min(50_000, Math.max(1, input.size))));
   appendAdminLeadsFilters(qs, input);
 
   const res = await fetch(`${adminListApiPath(input.workspace)}?${qs.toString()}`, {

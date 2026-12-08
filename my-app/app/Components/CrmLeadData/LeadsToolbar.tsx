@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   getLeadTypeFilterOptions,
   isPresalesRole,
@@ -90,54 +90,80 @@ function HangingCountPill({
   active,
   onClick,
   title,
+  flipKey,
 }: {
   label: string;
   value?: number | string;
-  /** Second chip when hovering (e.g. all rows with duplicates). */
+  /** Optional second chip (e.g. all rows with duplicates). */
   secondaryValue?: number | string;
   secondaryTitle?: string;
   active?: boolean;
   onClick?: () => void;
   title?: string;
+  /** Bumps when this pill becomes the selected view — drives flip animation. */
+  flipKey?: string | number;
 }) {
   const countLabel =
-    value !== undefined && value !== "—" ? `${label}: ${value}` : `${label}: hover for count`;
-  const hoverTitle = title ?? countLabel;
+    value !== undefined && value !== "—" ? `${label}: ${value}` : label;
+  const hoverTitle =
+    title ??
+    (secondaryValue !== undefined
+      ? `${countLabel} · ${secondaryTitle}: ${secondaryValue}`
+      : countLabel);
+  const isClickable = typeof onClick === "function";
+  const [playFlip, setPlayFlip] = useState(false);
+  const didMountRef = useRef(false);
+  const prevActiveRef = useRef(Boolean(active));
+
+  useEffect(() => {
+    const wasActive = prevActiveRef.current;
+    prevActiveRef.current = Boolean(active);
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      return;
+    }
+    if (active && !wasActive) {
+      setPlayFlip(true);
+      const timer = window.setTimeout(() => setPlayFlip(false), 450);
+      return () => window.clearTimeout(timer);
+    }
+  }, [active, flipKey]);
 
   return (
     <button
       type="button"
       title={hoverTitle}
       aria-label={countLabel}
+      aria-pressed={active}
       onClick={onClick}
-      className={`group relative z-10 inline-flex items-center rounded-full px-4 py-2 text-[12px] font-semibold transition-colors ${
+      className={`group inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px] font-semibold [transform-style:preserve-3d] transition-all duration-300 ease-out ${
+        isClickable ? "cursor-pointer" : "cursor-default"
+      } ${
         active
-          ? "bg-[var(--crm-accent-soft)] text-[var(--crm-accent)] ring-1 ring-[var(--crm-accent-ring)]"
-          : "bg-[var(--crm-surface)] text-[var(--crm-text-secondary)] ring-1 ring-[var(--crm-border)] hover:bg-[var(--crm-surface-subtle)]"
+          ? "bg-[#eef4ff] text-[#3b6fd4] ring-1 ring-[#d7e4fb]"
+          : "bg-[var(--crm-surface)] text-[var(--crm-text-secondary)] ring-1 ring-[var(--crm-border)] hover:-translate-y-0.5 hover:bg-[var(--crm-surface-subtle)] hover:shadow-[0_4px_10px_rgba(15,23,42,0.06)]"
+      } ${isClickable ? "active:scale-[0.98]" : ""} ${
+        playFlip ? "crm-view-pill-flip" : ""
       }`}
     >
       <span className="whitespace-nowrap">{label}</span>
-      {value !== undefined || secondaryValue !== undefined ? (
-        <span className="pointer-events-none absolute left-1/2 top-full z-20 mt-1.5 flex -translate-x-1/2 translate-y-1 items-center gap-1 opacity-0 transition-[opacity,transform] duration-200 group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100">
-          {value !== undefined ? (
-            <span
-              className={`inline-flex min-w-[2rem] items-center justify-center rounded-full px-2.5 py-1 text-[10px] font-bold tabular-nums shadow-[0_4px_14px_rgba(15,23,42,0.14)] ring-1 ${
-                active
-                  ? "bg-[var(--crm-accent)] text-white ring-[var(--crm-accent)]"
-                  : "bg-[var(--crm-surface)] text-[var(--crm-text-primary)] ring-[var(--crm-accent-ring)]"
-              }`}
-            >
-              {value}
-            </span>
-          ) : null}
-          {secondaryValue !== undefined ? (
-            <span
-              title={secondaryTitle}
-              className="inline-flex min-w-[2rem] items-center justify-center rounded-full bg-[var(--crm-surface)] px-2.5 py-1 text-[10px] font-semibold tabular-nums text-[var(--crm-text-secondary)] shadow-[0_4px_14px_rgba(15,23,42,0.1)] ring-1 ring-[var(--crm-border)]"
-            >
-              {secondaryValue}
-            </span>
-          ) : null}
+      {value !== undefined ? (
+        <span
+          className={`inline-flex min-w-[1.75rem] items-center justify-center rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums leading-none transition-all duration-300 ${
+            active
+              ? `${playFlip ? "crm-view-count-pop " : ""}bg-[#4f7fe8] text-white`
+              : "bg-[var(--crm-surface-subtle)] text-[var(--crm-text-primary)] ring-1 ring-[var(--crm-border)] group-hover:scale-105"
+          }`}
+        >
+          {value}
+        </span>
+      ) : null}
+      {secondaryValue !== undefined ? (
+        <span
+          title={secondaryTitle}
+          className="inline-flex min-w-[1.5rem] items-center justify-center rounded-full bg-[var(--crm-surface)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums leading-none text-[var(--crm-text-muted)] ring-1 ring-[var(--crm-border)] transition-transform duration-300 group-hover:scale-105"
+        >
+          {secondaryValue}
         </span>
       ) : null}
     </button>
@@ -304,11 +330,13 @@ type LeadsToolbarProps = {
   onInsightNavigate?: (mode: Exclude<InsightTableMode, null>) => void;
   /** Presales heatmap uses Total / Verified cards — hide duplicate total pill. */
   hideTotalLeadsPill?: boolean;
-  /** SUPER_ADMIN sales pool: unassigned / recovery count (hover to reveal). */
+  /** SUPER_ADMIN sales pool: unassigned / recovery count. */
   unassignedRecoveryCount?: number | string;
   unassignedRecoveryLoading?: boolean;
   recoveryModeActive?: boolean;
   onUnassignedPillClick?: () => void;
+  /** Exit recovery / unassigned view and show Total Leads again. */
+  onTotalLeadsPillClick?: () => void;
   showUnassignedPill?: boolean;
   /** Clear presales month summary when user resets filters from the toolbar. */
   onResetPresalesSummary?: () => void;
@@ -380,6 +408,7 @@ export default function LeadsToolbar({
   unassignedRecoveryLoading = false,
   recoveryModeActive = false,
   onUnassignedPillClick,
+  onTotalLeadsPillClick,
   showUnassignedPill = false,
   onResetPresalesSummary,
   onResetAll,
@@ -722,15 +751,36 @@ export default function LeadsToolbar({
     onLeadTypeChange(leadTypeFilterKey);
   };
 
+  const viewFlipKey = recoveryModeActive ? "unassigned" : "total";
+
   return (
     <section className={`${LEADS_PAGE_CONTAINER_CLASS} mt-4`}>
-      <div className="rounded-2xl border border-[var(--crm-border)] bg-[var(--crm-surface)] p-3 shadow-[var(--crm-shadow-sm)]">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <style>{`
+        @keyframes crm-view-pill-flip {
+          0% { transform: rotateX(-70deg) scale(0.96); opacity: 0.45; }
+          55% { transform: rotateX(6deg) scale(1.01); opacity: 1; }
+          100% { transform: rotateX(0deg) scale(1); opacity: 1; }
+        }
+        @keyframes crm-view-count-pop {
+          0% { transform: scale(0.7) rotate(-8deg); opacity: 0.5; }
+          60% { transform: scale(1.12) rotate(3deg); opacity: 1; }
+          100% { transform: scale(1) rotate(0deg); opacity: 1; }
+        }
+        .crm-view-pill-flip {
+          animation: crm-view-pill-flip 420ms cubic-bezier(0.22, 1, 0.36, 1);
+          transform-origin: center bottom;
+        }
+        .crm-view-count-pop {
+          animation: crm-view-count-pop 380ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
+      `}</style>
+      <div className="rounded-2xl border border-[var(--crm-border)] bg-[var(--crm-surface)] px-3 py-2.5 shadow-[var(--crm-shadow-sm)]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setOpenFilter((v) => !v)}
-              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-[12px] font-semibold transition-colors ${
+              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[12px] font-semibold transition-colors ${
                 openFilter || activeFilterCount > 0
                   ? "border-[var(--crm-accent-ring)] bg-[var(--crm-accent-soft)] text-[var(--crm-accent)]"
                   : "border-[var(--crm-border)] bg-[var(--crm-surface)] text-[var(--crm-text-secondary)] hover:bg-[var(--crm-surface-subtle)]"
@@ -738,14 +788,14 @@ export default function LeadsToolbar({
             >
               <FilterIcon />
               <span>Filter</span>
-              <span className="rounded-full bg-[var(--crm-surface)] px-2 py-0.5 text-[10px] font-bold text-[var(--crm-text-secondary)] ring-1 ring-[var(--crm-border)]">
+              <span className="rounded-full bg-[var(--crm-surface)] px-2 py-0.5 text-[10px] font-bold leading-none text-[var(--crm-text-secondary)] ring-1 ring-[var(--crm-border)]">
                 {activeFilterCount}
               </span>
             </button>
             <button
               type="button"
               onClick={() => setOpenSort((v) => !v)}
-              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-[12px] font-semibold transition-colors ${
+              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[12px] font-semibold transition-colors ${
                 openSort
                   ? "border-[var(--crm-accent-ring)] bg-[var(--crm-accent-soft)] text-[var(--crm-accent)]"
                   : "border-[var(--crm-border)] bg-[var(--crm-surface)] text-[var(--crm-text-secondary)] hover:bg-[var(--crm-surface-subtle)]"
@@ -755,11 +805,11 @@ export default function LeadsToolbar({
               <span>Sort</span>
             </button>
           </div>
-          <div className="flex items-center gap-2 pb-3">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setOpenLeadTypes((v) => !v)}
-              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-[12px] font-semibold transition-colors ${
+              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[12px] font-semibold transition-colors ${
                 openLeadTypes
                   ? "border-[var(--crm-accent-ring)] bg-[var(--crm-accent-soft)] text-[var(--crm-accent)]"
                   : "border-[var(--crm-border)] bg-[var(--crm-surface)] text-[var(--crm-text-secondary)] hover:bg-[var(--crm-surface-subtle)]"
@@ -794,7 +844,11 @@ export default function LeadsToolbar({
               <>
                 <HangingCountPill
                   label="Total Leads"
-                  title="Hover for total count"
+                  title={
+                    recoveryModeActive
+                      ? "Back to Total Leads"
+                      : undefined
+                  }
                   value={
                     loading
                       ? "—"
@@ -810,20 +864,30 @@ export default function LeadsToolbar({
                   }
                   secondaryTitle={totalLeadsSecondaryTitle}
                   active={!recoveryModeActive}
+                  flipKey={viewFlipKey}
+                  onClick={
+                    recoveryModeActive
+                      ? () => onTotalLeadsPillClick?.()
+                      : undefined
+                  }
                 />
                 {showUnassignedPill ? (
                   <HangingCountPill
                     label="Unassigned"
-                    title="Click to open recovery pool · hover for count"
-                    active={recoveryModeActive}
-                    onClick={() => onUnassignedPillClick?.()}
-                    value={
-                      unassignedRecoveryLoading
-                        ? "—"
-                        : unassignedRecoveryCount !== undefined
-                          ? String(unassignedRecoveryCount)
-                          : "—"
+                    title={
+                      recoveryModeActive
+                        ? "Unassigned pool active"
+                        : unassignedRecoveryLoading
+                          ? "Click to open recovery pool"
+                          : unassignedRecoveryCount !== undefined
+                            ? `Unassigned: ${unassignedRecoveryCount}`
+                            : "Click to open recovery pool"
                     }
+                    active={recoveryModeActive}
+                    flipKey={viewFlipKey}
+                    onClick={() => {
+                      if (!recoveryModeActive) onUnassignedPillClick?.();
+                    }}
                   />
                 ) : null}
               </>
@@ -833,7 +897,7 @@ export default function LeadsToolbar({
                 type="button"
                 disabled={deleteAllDisabled}
                 onClick={onDeleteAllClick}
-                className="inline-flex items-center rounded-full bg-[#dc2626] px-3.5 py-2 text-[12px] font-semibold text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#b91c1c] hover:shadow-[0_8px_16px_rgba(220,38,38,0.28)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex items-center rounded-full bg-[#dc2626] px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#b91c1c] hover:shadow-[0_8px_16px_rgba(220,38,38,0.28)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {deleteAllLabel}
               </button>

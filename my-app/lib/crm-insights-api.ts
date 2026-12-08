@@ -19,6 +19,10 @@ export type InsightsKpiMetric = {
    * Prefer over separate tokenCount / bookingCount on the money tile.
    */
   count?: number | null;
+  /** Punch deals whose lead was created in the Insights window. */
+  countNew?: number | null;
+  /** Punch deals whose lead was created before the Insights window. */
+  countOld?: number | null;
   /** Money window basis — usually recognition for token/booking ₹. */
   dateBasis?: "recognition" | "punch" | string | null;
   /** Count window basis — punch for token/booking deal counts. */
@@ -364,8 +368,13 @@ export type ConversionCard = {
    * Big % on the default TOTAL face must use `valuePercent` — do not recompute.
    */
   primaryScope?: "window_total" | string;
-  /** Window-total % (new+old) — do not recompute on FE. */
+  /** Window-total % (event window) — do not recompute on FE. */
   valuePercent: number;
+  /**
+   * NEW-face % — only leads created in the Insights range.
+   * Hub field; never invent as successful÷successful on FE.
+   */
+  valuePercentNew?: number;
   targetPercent: number;
   variancePercent: number;
   varianceLabel: string;
@@ -383,6 +392,10 @@ export type ConversionCard = {
    * Prefer over inventing math on the event-window face.
    */
   countDetail?: string;
+  /** NEW-face Hub prose / pair label. */
+  countDetailNew?: string;
+  /** OLD-face Hub prose (optional). */
+  countDetailOld?: string;
   /**
    * @deprecated Event window conversion proof is `countDetail` (bookings ÷ leads).
    */
@@ -396,6 +409,10 @@ export type ConversionCard = {
   numeratorOld?: number;
   /** Old-face denominator (Hub). */
   denominatorOld?: number;
+  /** Hub: show Total ↔ NEW flip for this card. */
+  flipEnabled?: boolean;
+  /** Hub: real new-lead cohort split is present. */
+  newOldSplit?: boolean;
 };
 
 /** Lead → Meeting: Meeting Successful events in window ÷ leads created in window. */
@@ -501,8 +518,11 @@ export type PerformanceCards = {
     /** Hub funnel labels — prefer for TOTAL-face count lines. */
     funnel?: PerformanceFunnelCounts;
   };
-  /** Hub event-window marker when present. */
-  cohort?: { mode?: "event_window" | string };
+  /**
+   * Hub cohort marker.
+   * `event_window_with_new` = Total event window + real NEW (lead createdAt in range).
+   */
+  cohort?: { mode?: "event_window" | "event_window_with_new" | string };
   cards: {
     bookingValue: BookingValueCard;
     weightedPipeline: WeightedPipelineCard;
@@ -1720,6 +1740,8 @@ function asStr(value: unknown, fallback = ""): string {
 function normalizeKpi(raw: unknown): InsightsKpiMetric {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const countRaw = o.count;
+  const countNewRaw = o.countNew ?? o.count_new;
+  const countOldRaw = o.countOld ?? o.count_old;
   return {
     value: asNum(o.value),
     changePercent: o.changePercent == null ? null : asNum(o.changePercent),
@@ -1729,6 +1751,14 @@ function normalizeKpi(raw: unknown): InsightsKpiMetric {
       countRaw == null || countRaw === ""
         ? null
         : asNum(countRaw),
+    countNew:
+      countNewRaw == null || countNewRaw === ""
+        ? null
+        : asNum(countNewRaw),
+    countOld:
+      countOldRaw == null || countOldRaw === ""
+        ? null
+        : asNum(countOldRaw),
     dateBasis:
       o.dateBasis == null && o.date_basis == null
         ? null
@@ -1900,11 +1930,9 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
   );
 
   /**
-   * Resolve New/Old splits.
-   * Hub may omit `*New` while still sending overall totals for the month —
-   * those overall counts are the New cohort (not Total face). Derive:
-   *   new = explicit new ?? (total - old) ?? total
-   *   old = explicit old ?? (total - new) ?? 0
+   * Resolve New/Old splits from Hub `*New` / `*Old`.
+   * Trust explicit 0 (real new-lead cohort can be empty while Total > 0).
+   * Never invent New = Total when Hub sends successfulNew: 0.
    */
   const leadsSplit = resolveNewOldCount({
     total: leadsCount,
@@ -1923,7 +1951,9 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       readNestedFaceCount(totalLeadsCard, "value", "old"),
     ),
   });
-  const leadsNew = leadsSplit.newCount;
+  // Leads on this card are created in-range — NEW leads face = total leads.
+  const leadsNew =
+    leadsSplit.explicitNewPresent ? leadsSplit.newCount : leadsCount;
   const leadsOld = leadsSplit.oldCount;
 
   const scheduledSplit = resolveNewOldCount({
@@ -1934,11 +1964,7 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       counts.meetingsNew,
       counts.meetings_new,
       leadToMeeting.scheduledNew,
-      leadToMeeting.denominatorNew,
-      meetingToBooking.denominatorNew,
       readNestedFaceCount(leadToMeeting, "scheduled", "new"),
-      readNestedFaceCount(leadToMeeting, "denominator", "new"),
-      readNestedFaceCount(meetingToBooking, "denominator", "new"),
     ),
     explicitOld: firstPresentNum(
       counts.scheduledOld,
@@ -1946,11 +1972,7 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       counts.meetingsOld,
       counts.meetings_old,
       leadToMeeting.scheduledOld,
-      leadToMeeting.denominatorOld,
-      meetingToBooking.denominatorOld,
       readNestedFaceCount(leadToMeeting, "scheduled", "old"),
-      readNestedFaceCount(leadToMeeting, "denominator", "old"),
-      readNestedFaceCount(meetingToBooking, "denominator", "old"),
     ),
   });
   const scheduledNew = scheduledSplit.newCount;
@@ -1987,6 +2009,7 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       counts.bookings_new,
       meetingToBooking.numeratorNew,
       meetingToBooking.bookingCountNew,
+      conversion.numeratorNew,
       readNestedFaceCount(meetingToBooking, "numerator", "new"),
     ),
     explicitOld: firstPresentNum(
@@ -1994,6 +2017,7 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       counts.bookings_old,
       meetingToBooking.numeratorOld,
       meetingToBooking.bookingCountOld,
+      conversion.numeratorOld,
       readNestedFaceCount(meetingToBooking, "numerator", "old"),
     ),
   });
@@ -2071,24 +2095,27 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
     ),
   );
 
-  // Prefer explicit *New; skip placeholder 0 when period totals exist (New = month total).
-  const leadMeetingNumNew = preferPositiveOrFallback(
+  // NEW face: Hub *New only (including 0). Never fall back to Total window counts.
+  // Lead→Meeting NEW = successfulNew ÷ leads (created in range).
+  const leadMeetingNumNew = asNum(
     firstPresentNum(
       leadToMeeting.successfulNew,
       leadToMeeting.numeratorNew,
+      counts.successfulNew,
+      counts.successful_new,
       readNestedFaceCount(leadToMeeting, "successful", "new"),
       readNestedFaceCount(leadToMeeting, "numerator", "new"),
     ),
-    successfulNew > 0 ? successfulNew : leadMeetingNum,
+    successfulNew,
   );
-  const leadMeetingDenNew = preferPositiveOrFallback(
+  const leadMeetingDenNew = asNum(
     firstPresentNum(
-      leadToMeeting.scheduledNew,
       leadToMeeting.denominatorNew,
-      readNestedFaceCount(leadToMeeting, "scheduled", "new"),
+      leadToMeeting.leadCount,
+      counts.leads,
       readNestedFaceCount(leadToMeeting, "denominator", "new"),
     ),
-    scheduledNew > 0 ? scheduledNew : leadMeetingDen,
+    leadsCount,
   );
   const leadMeetingNumOld = asNum(
     firstPresentNum(
@@ -2099,29 +2126,34 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
     ),
     successfulOld,
   );
+  // Do not invent an OLD lead denominator for Lead→Meeting.
   const leadMeetingDenOld = asNum(
     firstPresentNum(
-      leadToMeeting.scheduledOld,
       leadToMeeting.denominatorOld,
-      readNestedFaceCount(leadToMeeting, "scheduled", "old"),
       readNestedFaceCount(leadToMeeting, "denominator", "old"),
     ),
-    scheduledOld,
+    0,
   );
 
-  const meetingBookingNumNew = preferPositiveOrFallback(
+  // Meeting→Booking NEW = bookingsNew ÷ successfulNew.
+  const meetingBookingNumNew = asNum(
     firstPresentNum(
       meetingToBooking.numeratorNew,
+      counts.bookingsNew,
+      counts.bookings_new,
       readNestedFaceCount(meetingToBooking, "numerator", "new"),
     ),
-    bookingsNew > 0 ? bookingsNew : meetingBookingNum,
+    bookingsNew,
   );
-  const meetingBookingDenNew = preferPositiveOrFallback(
+  const meetingBookingDenNew = asNum(
     firstPresentNum(
       meetingToBooking.denominatorNew,
+      meetingToBooking.successfulNew,
+      counts.successfulNew,
+      counts.successful_new,
       readNestedFaceCount(meetingToBooking, "denominator", "new"),
     ),
-    meetingsNew > 0 ? meetingsNew : meetingBookingDen,
+    successfulNew,
   );
   const meetingBookingNumOld = asNum(
     firstPresentNum(
@@ -2135,24 +2167,29 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       meetingToBooking.denominatorOld,
       readNestedFaceCount(meetingToBooking, "denominator", "old"),
     ),
-    meetingsOld,
+    successfulOld,
   );
 
-  const conversionNumNew = preferPositiveOrFallback(
+  // Conversion NEW = bookingsNew ÷ leads.
+  const conversionNumNew = asNum(
     firstPresentNum(
       conversion.numeratorNew,
+      counts.bookingsNew,
+      counts.bookings_new,
       readSegmentCount(conversion, "numerator", "new"),
       readNestedFaceCount(conversion, "numerator", "new"),
     ),
-    closedWonNew > 0 ? closedWonNew : conversionNum,
+    bookingsNew,
   );
-  const conversionDenNew = preferPositiveOrFallback(
+  const conversionDenNew = asNum(
     firstPresentNum(
       conversion.denominatorNew,
+      conversion.leadCount,
+      counts.leads,
       readSegmentCount(conversion, "denominator", "new"),
       readNestedFaceCount(conversion, "denominator", "new"),
     ),
-    leadsNew > 0 ? leadsNew : conversionDen,
+    leadsCount,
   );
   const conversionNumOld = asNum(
     firstPresentNum(
@@ -2162,13 +2199,14 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
     ),
     closedWonOld,
   );
+  // Do not invent an OLD lead denominator for Conversion %.
   const conversionDenOld = asNum(
     firstPresentNum(
       conversion.denominatorOld,
       readSegmentCount(conversion, "denominator", "old"),
       readNestedFaceCount(conversion, "denominator", "old"),
     ),
-    leadsOld,
+    0,
   );
 
   const totalLeadsValue = asNum(
@@ -2184,6 +2222,72 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       : root.cohort && typeof root.cohort === "object"
         ? (root.cohort as Record<string, unknown>)
         : null;
+  const cohortMode = hubLabel(
+    cohortRaw?.mode,
+    "event_window",
+  ) as NonNullable<PerformanceCards["cohort"]>["mode"];
+  const hasRealNewCohort =
+    cohortMode === "event_window_with_new" ||
+    successfulSplit.explicitNewPresent ||
+    bookingsSplit.explicitNewPresent;
+
+  const l2mFlipEnabled = asCardFlag(
+    leadToMeeting.flipEnabled ?? leadToMeeting.flip_enabled,
+    hasRealNewCohort,
+  );
+  const l2mNewOldSplit = asCardFlag(
+    leadToMeeting.newOldSplit ?? leadToMeeting.new_old_split,
+    hasRealNewCohort,
+  );
+  const m2bFlipEnabled = asCardFlag(
+    meetingToBooking.flipEnabled ?? meetingToBooking.flip_enabled,
+    hasRealNewCohort,
+  );
+  const m2bNewOldSplit = asCardFlag(
+    meetingToBooking.newOldSplit ?? meetingToBooking.new_old_split,
+    hasRealNewCohort,
+  );
+  const convFlipEnabled = asCardFlag(
+    conversion.flipEnabled ?? conversion.flip_enabled,
+    hasRealNewCohort,
+  );
+  const convNewOldSplit = asCardFlag(
+    conversion.newOldSplit ?? conversion.new_old_split,
+    hasRealNewCohort,
+  );
+
+  // Hub NEW % only — never invent successful÷successful on FE.
+  const l2mPercentNew = asOptionalPercent(
+    leadToMeeting.valuePercentNew ?? leadToMeeting.value_percent_new,
+  );
+  const m2bPercentNew = asOptionalPercent(
+    meetingToBooking.valuePercentNew ?? meetingToBooking.value_percent_new,
+  );
+  const convPercentNew = asOptionalPercent(
+    conversion.valuePercentNew ?? conversion.value_percent_new,
+  );
+
+  const l2mCountDetailNew = hubCountDetail(
+    leadToMeeting.countDetailNew ?? leadToMeeting.count_detail_new,
+    `${formatInsightsCount(leadMeetingNumNew)} successful from ${formatInsightsCount(leadMeetingDenNew)} leads`,
+  );
+  const m2bCountDetailNew = hubCountDetail(
+    meetingToBooking.countDetailNew ?? meetingToBooking.count_detail_new,
+    `${formatInsightsCount(meetingBookingNumNew)} bookings from ${formatInsightsCount(meetingBookingDenNew)} successful`,
+  );
+  const convCountDetailNew = hubCountDetail(
+    conversion.countDetailNew ?? conversion.count_detail_new,
+    `${formatInsightsCount(conversionNumNew)} bookings from ${formatInsightsCount(conversionDenNew)} leads`,
+  );
+  const l2mCountDetailOld = hubCountDetail(
+    leadToMeeting.countDetailOld ?? leadToMeeting.count_detail_old,
+  );
+  const m2bCountDetailOld = hubCountDetail(
+    meetingToBooking.countDetailOld ?? meetingToBooking.count_detail_old,
+  );
+  const convCountDetailOld = hubCountDetail(
+    conversion.countDetailOld ?? conversion.count_detail_old,
+  );
 
   return {
     targets: {
@@ -2192,10 +2296,7 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
       meetingToBookingPercent: meetingTarget,
     },
     cohort: {
-      mode: hubLabel(
-        cohortRaw?.mode,
-        "event_window",
-      ) as NonNullable<PerformanceCards["cohort"]>["mode"],
+      mode: cohortMode,
     },
     counts: {
       leads: leadsCount,
@@ -2304,6 +2405,7 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
           "window_total",
         ),
         valuePercent: asNum(leadToMeeting.valuePercent),
+        valuePercentNew: l2mPercentNew,
         targetPercent: asNum(leadToMeeting.targetPercent, leadTarget),
         variancePercent: asNum(leadToMeeting.variancePercent),
         varianceLabel: hubLabel(leadToMeeting.varianceLabel, "0%"),
@@ -2337,6 +2439,10 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
           `${formatInsightsCount(leadMeetingNum)} successful from ${formatInsightsCount(leadMeetingDen)} leads`,
           leadToMeeting.countLabel ?? leadToMeeting.count_label,
         ),
+        countDetailNew: l2mCountDetailNew,
+        countDetailOld: l2mCountDetailOld || undefined,
+        flipEnabled: l2mFlipEnabled,
+        newOldSplit: l2mNewOldSplit,
         formula: hubLabel(
           leadToMeeting.formula,
           "meeting successful events / leads created",
@@ -2360,6 +2466,7 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
           "window_total",
         ),
         valuePercent: asNum(meetingToBooking.valuePercent),
+        valuePercentNew: m2bPercentNew,
         targetPercent: asNum(meetingToBooking.targetPercent, meetingTarget),
         variancePercent: asNum(meetingToBooking.variancePercent),
         varianceLabel: hubLabel(meetingToBooking.varianceLabel, "0% VAR"),
@@ -2389,6 +2496,10 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
           `${formatInsightsCount(meetingBookingNum)} bookings from ${formatInsightsCount(meetingBookingDen)} successful`,
           meetingToBooking.countLabel ?? meetingToBooking.count_label,
         ),
+        countDetailNew: m2bCountDetailNew,
+        countDetailOld: m2bCountDetailOld || undefined,
+        flipEnabled: m2bFlipEnabled,
+        newOldSplit: m2bNewOldSplit,
         formula: hubLabel(
           meetingToBooking.formula,
           "punch bookings / meeting successful",
@@ -2416,6 +2527,7 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
           conversion.valuePercent !== ""
             ? asNum(conversion.valuePercent)
             : Number.NaN,
+        valuePercentNew: convPercentNew,
         targetPercent: asNum(conversion.targetPercent),
         variancePercent:
           conversionCardPresent &&
@@ -2452,6 +2564,10 @@ export function normalizePerformanceCards(raw: unknown): PerformanceCards {
           `${formatInsightsCount(conversionNum)} bookings from ${formatInsightsCount(conversionDen)} leads`,
           conversion.countLabel ?? conversion.count_label,
         ),
+        countDetailNew: convCountDetailNew,
+        countDetailOld: convCountDetailOld || undefined,
+        flipEnabled: convFlipEnabled,
+        newOldSplit: convNewOldSplit,
         meetingToClosedLabel: hubCountDetail(
           conversion.meetingToClosedLabel ??
             conversion.meeting_to_closed_label,
@@ -2475,45 +2591,55 @@ function firstPresentNum(...values: unknown[]): number | null {
   return null;
 }
 
-/** Use preferred when > 0; otherwise fallback (covers Hub *New:0 placeholders). */
-function preferPositiveOrFallback(
-  preferred: number | null | undefined,
-  fallback: number,
-): number {
-  if (preferred != null && Number.isFinite(preferred) && preferred > 0) {
-    return preferred;
-  }
-  return Number.isFinite(fallback) ? Math.max(0, fallback) : 0;
-}
-
 /**
  * New/Old split for performance cards.
- * When Hub omits `*New`, overall month totals are the New cohort — not a blank New face.
+ * Trust Hub explicit `*New` including 0 (real empty new-lead cohort).
+ * When Hub omits both, New defaults to 0 — FE must not invent New = Total.
  */
 function resolveNewOldCount(args: {
   total: number;
   explicitNew: number | null;
   explicitOld: number | null;
-}): { newCount: number; oldCount: number } {
+}): { newCount: number; oldCount: number; explicitNewPresent: boolean } {
   const total = Number.isFinite(args.total) ? Math.max(0, args.total) : 0;
   if (args.explicitNew != null && args.explicitOld != null) {
-    return { newCount: Math.max(0, args.explicitNew), oldCount: Math.max(0, args.explicitOld) };
+    return {
+      newCount: Math.max(0, args.explicitNew),
+      oldCount: Math.max(0, args.explicitOld),
+      explicitNewPresent: true,
+    };
   }
   if (args.explicitNew != null) {
-    // Hub sometimes sends *New: 0 as a placeholder when the split isn't ready.
-    // With no Old and a positive period total, treat that as missing → New = total.
-    if (args.explicitNew === 0 && total > 0) {
-      return { newCount: total, oldCount: 0 };
-    }
     const neu = Math.max(0, args.explicitNew);
-    return { newCount: neu, oldCount: Math.max(0, total - neu) };
+    return {
+      newCount: neu,
+      oldCount: Math.max(0, total - neu),
+      explicitNewPresent: true,
+    };
   }
   if (args.explicitOld != null) {
     const old = Math.max(0, args.explicitOld);
-    return { newCount: Math.max(0, total - old), oldCount: old };
+    return {
+      newCount: Math.max(0, total - old),
+      oldCount: old,
+      explicitNewPresent: true,
+    };
   }
-  // No split from Hub → period total is New; Old is 0.
-  return { newCount: total, oldCount: 0 };
+  return { newCount: 0, oldCount: 0, explicitNewPresent: false };
+}
+
+function asOptionalPercent(raw: unknown): number | undefined {
+  if (raw == null || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function asCardFlag(raw: unknown, fallback = false): boolean {
+  if (typeof raw === "boolean") return raw;
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (s === "true" || s === "1") return true;
+  if (s === "false" || s === "0") return false;
+  return fallback;
 }
 
 /** Hub may nest new/old under `segments.numerator.newCount` etc. */

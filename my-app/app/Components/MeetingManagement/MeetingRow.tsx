@@ -88,12 +88,12 @@ export function MeetingRow({
   row,
   sequence,
   now,
-  historyExpanded,
-  historyLoading,
-  historyCount,
+  historyExpanded: _historyExpanded,
+  historyLoading: _historyLoading,
+  historyCount: _historyCount,
   onView,
   onReschedule,
-  onToggleHistory,
+  onToggleHistory: _onToggleHistory,
   nested,
 }: {
   row: MeetingRecord;
@@ -108,6 +108,10 @@ export function MeetingRow({
   nested?: boolean;
 }) {
   void now;
+  void _historyExpanded;
+  void _historyLoading;
+  void _historyCount;
+  void _onToggleHistory;
   const progress = meetingProgressTone(
     row.meetingStatus === "CANCELLED" ? "CANCELLED" : row.progress,
     row.meetingStatus === "CANCELLED" ? row.progressLabel || "Cancelled" : row.progressLabel,
@@ -115,8 +119,6 @@ export function MeetingRow({
   const delay = row.quoteDelayed === true;
   const dateLabel = row.dayOffset === 0 ? "Today" : row.dayOffset === 1 ? "Tomorrow" : format(new Date(`${row.date}T00:00:00`), "d MMM yyyy");
   const dateGreen = row.dayOffset === 0 || row.dayOffset === 1;
-  const olderCount = historyCount ?? row.historyCount ?? 0;
-  const canExpand = Boolean(onToggleHistory) && olderCount > 0;
   return (
     <tr
       tabIndex={0}
@@ -151,29 +153,12 @@ export function MeetingRow({
           </span>
           <span className="min-w-0">
             <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[14px] font-bold leading-tight text-[#0F172A]">{row.customer}</span>
+              <span className="truncate rounded-md px-1.5 py-0.5 text-[14px] font-bold leading-tight text-[#0F172A] transition-all duration-300 ease-out group-hover:bg-[#F4F8FF] group-hover:text-[#1E4FBF] group-hover:shadow-[0_1px_0_rgba(30,79,191,0.08)]">
+                {row.customer}
+              </span>
               <KindBadge row={row} />
             </span>
-            {canExpand ? (
-              <button
-                type="button"
-                className={`mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D4ED8] hover:underline ${focusRing}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onToggleHistory?.();
-                }}
-              >
-                <svg
-                  viewBox="0 0 16 16"
-                  className={`h-3 w-3 transition-transform ${historyExpanded ? "rotate-90" : ""}`}
-                  fill="none"
-                  aria-hidden
-                >
-                  <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                {historyLoading ? "Loading…" : historyExpanded ? "Hide history" : `+${olderCount} history`}
-              </button>
-            ) : nested ? (
+            {nested ? (
               <span className="mt-0.5 block text-[11px] font-medium text-[#94A3B8]">Earlier attempt</span>
             ) : null}
           </span>
