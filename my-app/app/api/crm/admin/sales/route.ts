@@ -14,6 +14,7 @@ import {
 } from "@/lib/admin-assignee-match";
 import { pickPrimarySourceRows } from "@/lib/primary-source-leads";
 import { parseLeadSortTimestamp, type ApiLead } from "@/lib/leads-filter";
+import { walkAdminHubPages } from "@/lib/admin-hub-page-walk";
 
 function rowUpdatedAtMs(row: unknown): number {
   if (!row || typeof row !== "object") return 0;
@@ -64,42 +65,12 @@ export async function GET(req: NextRequest) {
 
   const requestedPage = Math.max(0, Number.parseInt(params.get("page") ?? "0", 10) || 0);
   const requestedSize = Math.max(1, Number.parseInt(params.get("size") ?? "20", 10) || 20);
-  const batchSize = Math.max(500, requestedSize);
-  const rows: unknown[] = [];
-  const maxPages = 80;
-  let useMergeFallback = false;
-
-  for (let page = 0; page < maxPages; page += 1) {
-    const q = new URLSearchParams(params);
-    q.set("page", String(page));
-    q.set("size", String(batchSize));
-    const url = `${BASE_URL}/v1/leads/admin/sales?${q.toString()}`;
-    const res = await fetch(url, {
-      cache: "no-store",
-      headers: upstreamAuthHeaders(req),
-    });
-    const text = await res.text();
-    if (isHubNoResourceResponse(res.status, text)) {
-      useMergeFallback = true;
-      break;
-    }
-    const json = (() => {
-      try {
-        return JSON.parse(text) as Record<string, unknown>;
-      } catch {
-        return {};
-      }
-    })();
-    if (!res.ok) {
-      return NextResponse.json(json, { status: res.status });
-    }
-    const chunk = Array.isArray(json.content) ? json.content : [];
-    if (chunk.length === 0) break;
-    rows.push(...chunk);
-    const totalPages = Math.max(1, Number(json.totalPages ?? 1));
-    if (page + 1 >= totalPages) break;
-    if (chunk.length < batchSize) break;
+  const walked = await walkAdminHubPages(req, params, "/v1/leads/admin/sales");
+  if (!walked.ok) {
+    return NextResponse.json(walked.body, { status: walked.status });
   }
+  const rows: unknown[] = [...walked.rows];
+  const useMergeFallback = walked.useMergeFallback;
 
   const assigneeAliasScope = parseAssigneeAliasSetQuery(
     params.get("assigneeAliasSet"),

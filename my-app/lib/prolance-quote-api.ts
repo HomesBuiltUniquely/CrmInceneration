@@ -315,9 +315,21 @@ function customerDiscountAmount(row: Record<string, unknown>): number {
 
 function preDiscountRoomTotal(row: Record<string, unknown>): number {
   return quoteRoomRows(row).reduce((sum, room) => {
-    const amount = parseNum(room.totalPrice) ?? parseNum(room.totalPriceOld);
-    return amount != null && amount > 0 ? sum + amount : sum;
+    const current = parseNum(room.totalPrice);
+    const previous = parseNum(room.totalPriceOld);
+    // totalPriceOld is the list. A later totalPrice can be the discounted figure.
+    const amount = Math.max(current ?? 0, previous ?? 0);
+    return amount > 0 ? sum + amount : sum;
   }, 0);
+}
+
+/** Design and management fees still charged on this version. Explicit 0 means removed. */
+function designManagementFeeAmount(row: Record<string, unknown>): number {
+  const combined = parseNum(row.designAndManagementFees);
+  if (combined != null) return Math.max(0, Math.round(combined));
+  const design = Math.max(0, parseNum(row.designFee) ?? 0);
+  const management = Math.max(0, parseNum(row.managementFee) ?? 0);
+  return Math.round(design + management);
 }
 
 /** List price before Hub discount, including snapshot payloads that omit `finalTotalPrice`. */
@@ -548,24 +560,41 @@ async function withCustomerDiscount(
 
 /**
  * Customer estimated total, matching the quotation page ("inclusive of all taxes").
- * `finalTotalPrice` is the list price. Designer discounts saved later live on
- * hub-discount or quote revisions, and are subtracted here.
- * Example: 7,56,829 − 2,50,025 = 5,06,804.
+ * Room prices are the list. Category discounts are subtracted once, then the
+ * design and management fees still on this version are added.
+ * `finalTotalPrice` is not always that list: it can already be net of the
+ * category discount and still include fees a later version set to 0.
+ * Subtracting the discount from that figure shows the discount (~₹11 lakh)
+ * instead of the quotation total.
+ * Example: 32,08,247 − 11,11,320 + ₹0 fees = 20,96,927.
  */
 export function extractProlanceQuoteTotalAmount(data: unknown): number | null {
   const row = asRecord(data);
   const listPrice = quoteListPrice(row);
+  const discount = customerDiscountAmount(row);
+  const rooms = preDiscountRoomTotal(row);
+  const fees = designManagementFeeAmount(row);
+  const computedCategoryDiscount = editableCategoryDiscount(row);
+  if (rooms > 0 && discount > 0 && discount < rooms && computedCategoryDiscount > 0) {
+    const fromRooms = Math.round(Math.max(0, rooms - discount) + fees);
+    if (listPrice != null && listPrice > 0) {
+      const listSlack = Math.max(500, Math.round(rooms * 0.02));
+      const listIsPreDiscount =
+        Math.abs(listPrice - rooms) <= listSlack ||
+        Math.abs(listPrice - (rooms + fees)) <= listSlack;
+      if (listIsPreDiscount) return Math.max(0, Math.round(listPrice - discount));
+    }
+    return fromRooms;
+  }
   if (listPrice !== null && listPrice > 0) {
-    const discount = customerDiscountAmount(row);
     if (discount > 0 && discount < listPrice) {
-      const rooms = preDiscountRoomTotal(row);
       if (rooms > 0) {
         const alreadyDiscounted =
           Math.abs(listPrice - (rooms - discount)) <= Math.max(500, discount * 0.08);
         const isListPrice = Math.abs(listPrice - rooms) <= Math.max(500, rooms * 0.02);
         if (alreadyDiscounted && !isListPrice) return listPrice;
       }
-      return Math.max(0, listPrice - discount);
+      return Math.max(0, Math.round(listPrice - discount));
     }
     return listPrice;
   }

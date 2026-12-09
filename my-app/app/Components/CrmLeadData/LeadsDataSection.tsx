@@ -4981,6 +4981,17 @@ export default function LeadsDataSection({
     });
   }, [clearSelection, load, onPresalesSummaryClear]);
 
+  const exitRecoveryMode = useCallback(() => {
+    setRecoveryMode((prev) => {
+      if (!prev) return prev;
+      setRecoveryPoolError(null);
+      clearSelection();
+      onHeatmapSummarySyncRef.current?.(null);
+      void load();
+      return false;
+    });
+  }, [clearSelection, load]);
+
   const whatsappListActive = leadType.trim().toLowerCase() === "whatsapplead";
 
   /** MSG91 inbound hits Hub immediately — refresh on focus when WhatsApp list is open. */
@@ -6061,6 +6072,7 @@ export default function LeadsDataSection({
         unassignedRecoveryLoading={recoverySummaryLoading}
         recoveryModeActive={recoveryMode}
         onUnassignedPillClick={toggleRecoveryMode}
+        onTotalLeadsPillClick={exitRecoveryMode}
         onResetPresalesSummary={onPresalesSummaryClear}
         showDeleteAllButton={showDeleteAll}
         deleteAllLabel={leadType === "all" ? "Delete All" : `Delete All (${toAssignmentLeadType(leadType)})`}
@@ -6168,26 +6180,40 @@ export default function LeadsDataSection({
         </div>
       ) : null}
       <div id="crm-se-followup-table-anchor" className="scroll-mt-4" />
-      <LeadsTable
-        rows={visibleRows}
-        loading={recoveryMode ? recoveryLoading : loading}
-        page={page}
-        totalPages={totalPages}
-        pageSize={size}
-        onPageChange={(next) => setPage(Math.max(0, Math.min(totalPages - 1, next)))}
-        onPageSizeChange={(nextSize) => setSize(nextSize)}
-        selectedRowIds={selectedRowIds}
-        onSelectedRowIdsChange={setSelectedRowIds}
-        selectAllRowIds={insightSelectAllRowIds}
-        onDeleteRow={canBulkDelete ? (row) => void requestDeleteLeadRow(row) : undefined}
-        onAssignRow={canBulkAssign ? (row) => void openRowAssignModal(row) : undefined}
-        leadsWorkspace={leadsWorkspace}
-        searchQuery={debouncedSearch}
-        emptyStateError={recoveryMode ? recoveryPoolError : null}
-        recoveryModeActive={recoveryMode}
-        highlightRowId={highlightRowId}
-        onHighlightConsumed={onHighlightConsumed}
-      />
+      <div
+        key={recoveryMode ? "recovery-view" : "total-view"}
+        className="crm-leads-view-swap"
+      >
+        <style>{`
+          @keyframes crm-leads-view-swap {
+            0% { opacity: 0; transform: translateY(10px) scale(0.985); filter: blur(2px); }
+            100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+          }
+          .crm-leads-view-swap {
+            animation: crm-leads-view-swap 380ms cubic-bezier(0.22, 1, 0.36, 1);
+          }
+        `}</style>
+        <LeadsTable
+          rows={visibleRows}
+          loading={recoveryMode ? recoveryLoading : loading}
+          page={page}
+          totalPages={totalPages}
+          pageSize={size}
+          onPageChange={(next) => setPage(Math.max(0, Math.min(totalPages - 1, next)))}
+          onPageSizeChange={(nextSize) => setSize(nextSize)}
+          selectedRowIds={selectedRowIds}
+          onSelectedRowIdsChange={setSelectedRowIds}
+          selectAllRowIds={insightSelectAllRowIds}
+          onDeleteRow={canBulkDelete ? (row) => void requestDeleteLeadRow(row) : undefined}
+          onAssignRow={canBulkAssign ? (row) => void openRowAssignModal(row) : undefined}
+          leadsWorkspace={leadsWorkspace}
+          searchQuery={debouncedSearch}
+          emptyStateError={recoveryMode ? recoveryPoolError : null}
+          recoveryModeActive={recoveryMode}
+          highlightRowId={highlightRowId}
+          onHighlightConsumed={onHighlightConsumed}
+        />
+      </div>
       {rowAssignModalOpen && rowAssignLead ? (
         <div className="fixed inset-0 z-[75] flex items-center justify-center bg-[rgba(9,14,30,0.55)] backdrop-blur-[4px] px-3 py-4">
           <div

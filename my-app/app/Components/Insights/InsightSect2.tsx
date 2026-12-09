@@ -37,7 +37,7 @@ type Props = {
   conversion?: ConversionPerfCard | null;
   /**
    * Insights date preset. When `all`, hide flip.
-   * Event-window NEW face mirrors Total (same % / proof) — flip kept for UX.
+   * NEW face binds Hub valuePercentNew / countDetailNew (real new-lead cohort).
    */
   datePreset?: string;
 };
@@ -293,6 +293,14 @@ export default function InsightSect2({
   conversion = null,
   datePreset,
 }: Props) {
+  const cardsBundle = performanceCards?.cards;
+  const counts = performanceCards?.counts;
+  const totalLeadsCard: TotalLeadsCard | null = cardsBundle?.totalLeads ?? null;
+  const l2m = leadToMeeting ?? cardsBundle?.leadToMeeting ?? null;
+  const m2b = meetingToBooking ?? cardsBundle?.meetingToBooking ?? null;
+  const conv = conversion ?? cardsBundle?.conversion ?? null;
+
+  // Hub sets cards.*.flipEnabled true with event_window_with_new; keep flip for any ranged preset.
   const flipEnabled = datePreset !== "all";
   const [face, setFace] = useState<Face>("total");
   const [flipKey, setFlipKey] = useState(0);
@@ -310,18 +318,10 @@ export default function InsightSect2({
     setFlipKey((k) => k + 1);
   };
 
-  const cardsBundle = performanceCards?.cards;
-  const counts = performanceCards?.counts;
-  const totalLeadsCard: TotalLeadsCard | null = cardsBundle?.totalLeads ?? null;
-  const l2m = leadToMeeting ?? cardsBundle?.leadToMeeting ?? null;
-  const m2b = meetingToBooking ?? cardsBundle?.meetingToBooking ?? null;
-  const conv = conversion ?? cardsBundle?.conversion ?? null;
-
   const models = useMemo(() => {
     const loading = dashboardLoading;
     const funnel = counts?.funnel;
 
-    // Event window: one ratio only. Never invent NEW % from *New counts.
     const totalValue = asCount(
       totalLeadsCard?.value,
       totalLeadsCard?.leadCount,
@@ -335,6 +335,11 @@ export default function InsightSect2({
       funnel?.successful,
       m2b?.successfulCount,
       m2b?.meetingCount,
+    );
+    const successfulNew = asCount(
+      counts?.successfulNew,
+      l2m?.numeratorNew,
+      funnel?.successfulNew,
     );
     const bookingCountTotal = asCount(
       kpis.bookingValue?.count,
@@ -350,18 +355,17 @@ export default function InsightSect2({
       kpis.tokenValue?.count,
       kpis.tokenCount?.value,
     );
-    // NEW face: Hub *New when present; else same window totals (event-window mirror).
+    // NEW face punch counts — Hub countNew / bookingsNew only (never mirror Total).
     const bookingCountNew = asCount(
+      kpis.bookingCount?.countNew,
+      kpis.bookingValue?.countNew,
       counts?.bookingsNew,
       m2b?.numeratorNew,
       conv?.numeratorNew,
-      bookingCountTotal,
     );
     const tokenCountNew = asCount(
-      // Hub may echo window total into tokenCount for event_window.
-      kpis.tokenCount?.value,
-      kpis.tokenValue?.count,
-      tokenCountTotal,
+      kpis.tokenCount?.countNew,
+      kpis.tokenValue?.countNew,
     );
 
     const dealCountLine = (bookings: number, tokens: number) => {
@@ -377,24 +381,43 @@ export default function InsightSect2({
     const totalLeadsLabel =
       hubCountLine(totalLeadsCard?.countLabel) ||
       `${formatInsightsCount(totalValue)} leads`;
-    // Lead→Meeting proof: successful count only (no "from N leads").
-    const l2mCountLine = `${formatInsightsCount(successfulCount)} meeting successful`;
-    const m2bCountLine =
+    // Lead→Meeting TOTAL proof: successful count only.
+    const l2mCountLineTotal = `${formatInsightsCount(successfulCount)} meeting successful`;
+    const l2mCountLineNew =
+      hubCountLine(l2m?.countDetailNew) ||
+      `${formatInsightsCount(successfulNew)} meeting successful`;
+    const m2bCountLineTotal =
       hubCountLine(
         m2b?.countDetail,
         funnel?.meetingToBookingLabel,
         m2b?.countLabel,
       ) ||
       `${formatInsightsCount(bookingCountTotal)} bookings from ${formatInsightsCount(successfulCount)} successful`;
+    const m2bCountLineNew =
+      hubCountLine(m2b?.countDetailNew) ||
+      `${formatInsightsCount(bookingCountNew)} bookings from ${formatInsightsCount(successfulNew)} successful`;
 
-    // Prefer Hub valuePercent only — no client-side ratio rebuild.
-    const l2mPct = Number.isFinite(l2m?.valuePercent) ? Number(l2m?.valuePercent) : 0;
-    const m2bPct = Number.isFinite(m2b?.valuePercent) ? Number(m2b?.valuePercent) : 0;
-    const conversionPct = Number.isFinite(conv?.valuePercent)
+    // TOTAL: Hub valuePercent. NEW: Hub valuePercentNew only — never invent %.
+    const l2mPctTotal = Number.isFinite(l2m?.valuePercent)
+      ? Number(l2m?.valuePercent)
+      : 0;
+    const l2mPctNew = Number.isFinite(l2m?.valuePercentNew)
+      ? Number(l2m?.valuePercentNew)
+      : 0;
+    const m2bPctTotal = Number.isFinite(m2b?.valuePercent)
+      ? Number(m2b?.valuePercent)
+      : 0;
+    const m2bPctNew = Number.isFinite(m2b?.valuePercentNew)
+      ? Number(m2b?.valuePercentNew)
+      : 0;
+    const conversionPctTotal = Number.isFinite(conv?.valuePercent)
       ? Number(conv?.valuePercent)
       : Number.isFinite(kpis.conversionPercent.value)
         ? Number(kpis.conversionPercent.value)
         : 0;
+    const conversionPctNew = Number.isFinite(conv?.valuePercentNew)
+      ? Number(conv?.valuePercentNew)
+      : 0;
 
     const conversionVariance = Number.isFinite(conv?.variancePercent)
       ? Number(conv?.variancePercent)
@@ -407,7 +430,13 @@ export default function InsightSect2({
       const isTotal = mode === "total";
       const bookingN = isTotal ? bookingCountTotal : bookingCountNew;
       const tokenN = isTotal ? tokenCountTotal : tokenCountNew;
-      const convCountLine = dealCountLine(bookingN, tokenN);
+      const convCountLine =
+        !isTotal && hubCountLine(conv?.countDetailNew)
+          ? hubCountLine(conv?.countDetailNew)!
+          : dealCountLine(bookingN, tokenN);
+      const l2mPct = isTotal ? l2mPctTotal : l2mPctNew;
+      const m2bPct = isTotal ? m2bPctTotal : m2bPctNew;
+      const conversionPct = isTotal ? conversionPctTotal : conversionPctNew;
 
       return [
         {
@@ -434,7 +463,7 @@ export default function InsightSect2({
           label: l2m?.displayTitle?.trim() || "Lead → Meeting Conv %",
           loading,
           faceDisplay: formatInsightsPercent(l2mPct),
-          faceCountLabel: l2mCountLine,
+          faceCountLabel: isTotal ? l2mCountLineTotal : l2mCountLineNew,
           faceCountExtra: null,
           detailStrip: null,
           faceBarWidth: progressWidthPercent(l2mPct / 100),
@@ -447,7 +476,7 @@ export default function InsightSect2({
           label: m2b?.displayTitle?.trim() || "Meeting → Booking Conv",
           loading,
           faceDisplay: formatInsightsPercent(m2bPct),
-          faceCountLabel: m2bCountLine,
+          faceCountLabel: isTotal ? m2bCountLineTotal : m2bCountLineNew,
           faceCountExtra: null,
           detailStrip: null,
           faceBarWidth: progressWidthPercent(m2bPct / 100),
@@ -477,12 +506,16 @@ export default function InsightSect2({
     counts,
     conv,
     dashboardLoading,
+    kpis.bookingCount?.countNew,
     kpis.bookingCount?.value,
     kpis.bookingValue?.count,
+    kpis.bookingValue?.countNew,
     kpis.conversionPercent.changePercent,
     kpis.conversionPercent.value,
+    kpis.tokenCount?.countNew,
     kpis.tokenCount?.value,
     kpis.tokenValue?.count,
+    kpis.tokenValue?.countNew,
     kpis.totalLeads.changePercent,
     l2m,
     m2b,
