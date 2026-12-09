@@ -462,6 +462,72 @@ export function discountMetaFromQuoteRevisions(
   return quoteHasHubDiscount(meta) ? meta : null;
 }
 
+const CATEGORY_PCT_LABELS: Record<CategoryPctKey, string> = {
+  woodwork: "Woodwork",
+  accessories: "Accessories",
+  constructionHw: "Construction Hardware",
+  services: "Services",
+};
+
+/** Rates this quote's own revision text actually set. Unmentioned rates stay 0 in the replay. */
+function categoryRatesMentioned(versions: unknown[]): Set<CategoryPctKey> {
+  const mentioned = new Set<CategoryPctKey>();
+  for (const version of versions) {
+    const row = asRecord(version);
+    const summary = typeof row.changeSummary === "string" ? row.changeSummary : "";
+    for (const key of CATEGORY_PCT_KEYS) {
+      if (parsePctChange(summary, CATEGORY_PCT_LABELS[key]) != null) mentioned.add(key);
+    }
+    const snapshot =
+      asDiscountRecord(row.discountSnapshot) ??
+      asDiscountRecord(row.discount_snapshot) ??
+      asDiscountRecord(row.updatedValues) ??
+      asDiscountRecord(row.updated_values);
+    const snapPct = snapshot
+      ? (asDiscountRecord(snapshot.hubCategoryDiscountPct) ?? snapshot)
+      : null;
+    if (!snapPct) continue;
+    for (const key of CATEGORY_PCT_KEYS) {
+      if (snapPct[key] != null && snapPct[key] !== "") mentioned.add(key);
+    }
+  }
+  return mentioned;
+}
+
+/**
+ * A new quote id often only writes the rate that changed (woodwork 35% → 42%).
+ * Accessories and services stay on the share from the previous quote. Putting
+ * those rates back keeps the saved category discount (₹11,11,320), instead of
+ * subtracting woodwork alone.
+ */
+function restoreUnmentionedShareRates(
+  discount: QuoteDiscountMeta,
+  shareFull: Record<string, unknown>,
+  mentioned: Set<CategoryPctKey>,
+): QuoteDiscountMeta {
+  const sharePct = readPctMap(shareFull.hubCategoryDiscountPct);
+  if (!sharePct) return discount;
+  const pct = { ...discount.hubCategoryDiscountPct };
+  let restored = false;
+  for (const key of CATEGORY_PCT_KEYS) {
+    const shareRate = sharePct[key] ?? 0;
+    if (mentioned.has(key) || !(shareRate > 0) || (pct[key] ?? 0) > 0) continue;
+    pct[key] = shareRate;
+    restored = true;
+  }
+  if (!restored) return discount;
+  const shareAmount = parseNum(shareFull.hubCategoryDiscountAmount);
+  const categoryAmount =
+    shareAmount != null && shareAmount > discount.hubCategoryDiscountAmount
+      ? Math.round(shareAmount)
+      : discount.hubCategoryDiscountAmount;
+  return {
+    ...discount,
+    hubCategoryDiscountPct: pct,
+    hubCategoryDiscountAmount: categoryAmount,
+  };
+}
+
 async function fetchHubDiscountMeta(quoteId: string): Promise<Record<string, unknown> | null> {
   const res = await fetch(
     `/api/prolance/quotes/hub-discount/${encodeURIComponent(quoteId)}`,
@@ -745,10 +811,15 @@ export async function buildLeadQuoteOptionsFromProlance(
     const share = shareWithoutHubDiscount(shareFull);
     const quoteHistory = byQuoteId.get(revision.quoteId) ?? [revision];
     const historyIndex = Math.max(0, quoteHistory.indexOf(revision));
-    const discount = discountMetaFromQuoteRevisions(
-      quoteHistory.slice(0, historyIndex + 1).map((item) => item.source),
-      revision.quoteId,
-    );
+    const historyRows = quoteHistory.slice(0, historyIndex + 1).map((item) => item.source);
+    const replayed = discountMetaFromQuoteRevisions(historyRows, revision.quoteId);
+    const discount = replayed
+      ? restoreUnmentionedShareRates(
+          replayed,
+          shareFull,
+          categoryRatesMentioned(historyRows),
+        )
+      : null;
     const versionNumber =
       revision.versionNumber != null && revision.versionNumber > 0
         ? revision.versionNumber
