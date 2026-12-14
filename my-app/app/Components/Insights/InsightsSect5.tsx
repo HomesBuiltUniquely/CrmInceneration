@@ -18,14 +18,17 @@ const TEAM_SCROLL_MAX_PX = TEAM_VISIBLE_ROWS * TEAM_ROW_HEIGHT_PX;
 /** Optional second money column (same Hub Achieved value). Off by default. */
 const SHOW_PAYOFF_COLUMN = false;
 
-/** No Value column — closed $ is not shown (Achieved/Payoff cover incentives money). */
+/**
+ * Columns: Salesperson | Leads | Scheduled | Meeting successful | Proposals | Closed | Conv % | Achieved
+ * (+ optional Rank / Payoff). No DRR successful column.
+ */
 const COLS_BASE = SHOW_PAYOFF_COLUMN
-  ? "grid-cols-[minmax(180px,1.4fr)_minmax(56px,0.55fr)_minmax(72px,0.6fr)_minmax(80px,0.65fr)_minmax(56px,0.55fr)_minmax(64px,0.55fr)_minmax(88px,0.75fr)_minmax(80px,0.7fr)]"
-  : "grid-cols-[minmax(180px,1.4fr)_minmax(56px,0.55fr)_minmax(72px,0.6fr)_minmax(80px,0.65fr)_minmax(56px,0.55fr)_minmax(64px,0.55fr)_minmax(88px,0.75fr)]";
+  ? "grid-cols-[minmax(180px,1.4fr)_minmax(56px,0.55fr)_minmax(72px,0.6fr)_minmax(88px,0.7fr)_minmax(80px,0.65fr)_minmax(56px,0.55fr)_minmax(64px,0.55fr)_minmax(88px,0.75fr)_minmax(80px,0.7fr)]"
+  : "grid-cols-[minmax(180px,1.4fr)_minmax(56px,0.55fr)_minmax(72px,0.6fr)_minmax(88px,0.7fr)_minmax(80px,0.65fr)_minmax(56px,0.55fr)_minmax(64px,0.55fr)_minmax(88px,0.75fr)]";
 
 const COLS_WITH_RANK = SHOW_PAYOFF_COLUMN
-  ? "grid-cols-[32px_minmax(180px,1.4fr)_minmax(56px,0.55fr)_minmax(72px,0.6fr)_minmax(80px,0.65fr)_minmax(56px,0.55fr)_minmax(64px,0.55fr)_minmax(88px,0.75fr)_minmax(80px,0.7fr)]"
-  : "grid-cols-[32px_minmax(180px,1.4fr)_minmax(56px,0.55fr)_minmax(72px,0.6fr)_minmax(80px,0.65fr)_minmax(56px,0.55fr)_minmax(64px,0.55fr)_minmax(88px,0.75fr)]";
+  ? "grid-cols-[32px_minmax(180px,1.4fr)_minmax(56px,0.55fr)_minmax(72px,0.6fr)_minmax(88px,0.7fr)_minmax(80px,0.65fr)_minmax(56px,0.55fr)_minmax(64px,0.55fr)_minmax(88px,0.75fr)_minmax(80px,0.7fr)]"
+  : "grid-cols-[32px_minmax(180px,1.4fr)_minmax(56px,0.55fr)_minmax(72px,0.6fr)_minmax(88px,0.7fr)_minmax(80px,0.65fr)_minmax(56px,0.55fr)_minmax(64px,0.55fr)_minmax(88px,0.75fr)]";
 
 function gridCols(showRank: boolean): string {
   return showRank ? COLS_WITH_RANK : COLS_BASE;
@@ -117,7 +120,7 @@ export default function InsightSect5({ team }: Props) {
               Team Performance Matrix
             </h2>
             <p className="mt-0.5 text-[11px] text-gray-400">
-              Hub activity · Achieved = incentives revenue (Insights date filter)
+              Hub activity · Scheduled = booked · Meeting successful = Pre-10 start time
             </p>
           </div>
 
@@ -126,11 +129,11 @@ export default function InsightSect5({ team }: Props) {
               className={
                 SHOW_PAYOFF_COLUMN
                   ? hasAnyAchieved
+                    ? "min-w-[980px]"
+                    : "min-w-[940px]"
+                  : hasAnyAchieved
                     ? "min-w-[900px]"
                     : "min-w-[860px]"
-                  : hasAnyAchieved
-                    ? "min-w-[820px]"
-                    : "min-w-[780px]"
               }
             >
               <div
@@ -143,7 +146,18 @@ export default function InsightSect5({ team }: Props) {
                 ) : null}
                 <div className="text-left">Salesperson</div>
                 <div className="text-right">Leads</div>
-                <div className="text-right">Meetings</div>
+                <div
+                  className="text-right"
+                  title="Appointments booked in the Insights window (Appointment.createdAt)"
+                >
+                  Scheduled
+                </div>
+                <div
+                  className="text-right"
+                  title="Distinct real Pre-10 leads whose meeting start time is in the window (test excluded)"
+                >
+                  Meeting successful
+                </div>
                 <div className="text-right" title="Quotes sent in the Insights date window">
                   Proposals
                 </div>
@@ -192,6 +206,12 @@ export default function InsightSect5({ team }: Props) {
                         : null;
                     const leads = Number(member.leads) || 0;
                     const closed = Number(member.closed) || 0;
+                    const scheduled =
+                      member.scheduled != null && Number.isFinite(Number(member.scheduled))
+                        ? Number(member.scheduled)
+                        : Number(member.meetings) || 0;
+                    const pre10Successful = Number(member.pre10Successful) || 0;
+                    const pre10SuccessfulTest = Number(member.pre10SuccessfulTest) || 0;
                     const conversionPercent =
                       Number(member.conversionPercent) || 0;
                     // Hub: achievedIncentive, with payoff as alias fallback
@@ -266,8 +286,21 @@ export default function InsightSect5({ team }: Props) {
                         <div className="text-right text-sm font-medium tabular-nums text-gray-700">
                           {formatInsightsCount(leads)}
                         </div>
-                        <div className="text-right text-sm font-medium tabular-nums text-gray-700">
-                          {formatInsightsCount(member.meetings)}
+                        <div
+                          className="text-right text-sm font-medium tabular-nums text-gray-700"
+                          title="Scheduled appointments booked in window"
+                        >
+                          {formatInsightsCount(scheduled)}
+                        </div>
+                        <div className="text-right">
+                          <div className="text-sm font-medium tabular-nums text-gray-700">
+                            {formatInsightsCount(pre10Successful)}
+                          </div>
+                          {pre10SuccessfulTest > 0 ? (
+                            <div className="text-[10px] font-medium tabular-nums text-gray-400">
+                              +{formatInsightsCount(pre10SuccessfulTest)} test
+                            </div>
+                          ) : null}
                         </div>
                         <div className="text-right text-sm font-medium tabular-nums text-gray-700">
                           {formatInsightsCount(member.proposals)}

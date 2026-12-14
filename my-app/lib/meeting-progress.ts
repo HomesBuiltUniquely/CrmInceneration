@@ -254,19 +254,36 @@ export function resolveMeetingKind(row: MeetingKindAware): MeetingKind {
 }
 
 /** Open DRR calendar booking (for Meeting Scheduled (DRR) filter only). */
-export function isScheduledDrrMeeting(row: MeetingKindAware): boolean {
+export function isScheduledDrrMeeting(row: MeetingKindAware & { meetingSuccessful?: boolean | null }): boolean {
   if (!isDrrMeetingKind(row)) return false;
   if (row.meetingStatus === "CANCELLED" || row.meetingStatus === "RESCHEDULED") return false;
-  if (isMeetingSuccessfulProgress(row.progress)) return false;
+  if (row.meetingSuccessful === true || isMeetingSuccessfulProgress(row.progress)) return false;
   if (normalizeMeetingProgressCode(row.progress ?? "") === "MEETING_ABANDONED") return false;
   return row.meetingStatus === "SCHEDULED" || row.meetingStatus == null || row.progress === "SCHEDULED";
 }
 
-/** Successful DRR visit (for Meeting Successful (DRR) filter only). */
-export function isSuccessfulDrrMeeting(row: MeetingKindAware): boolean {
-  if (!isDrrMeetingKind(row)) return false;
+type MeetingSuccessfulAware = MeetingKindAware & {
+  meetingSuccessful?: boolean | null;
+};
+
+/** Any successful meeting (Pre-10 / DRR / other) — flag or progress. */
+export function isSuccessfulMeetingRow(row: MeetingSuccessfulAware): boolean {
   if (row.meetingStatus === "CANCELLED") return false;
-  return isMeetingSuccessfulProgress(row.progress);
+  return (
+    row.meetingSuccessful === true || isMeetingSuccessfulProgress(row.progress)
+  );
+}
+
+/** Pre-10 successful only (Meeting successful KPI). */
+export function isSuccessfulPre10Meeting(row: MeetingSuccessfulAware): boolean {
+  if (!isSuccessfulMeetingRow(row)) return false;
+  return resolveMeetingKind(row) === "PRE10";
+}
+
+/** Successful DRR visit (DRR Meeting successful KPI / filter). */
+export function isSuccessfulDrrMeeting(row: MeetingSuccessfulAware): boolean {
+  if (!isSuccessfulMeetingRow(row)) return false;
+  return resolveMeetingKind(row) === "DRR" || isDrrMeetingKind(row);
 }
 
 /** CRM Progress column for DRR rows — filters stay separate. */

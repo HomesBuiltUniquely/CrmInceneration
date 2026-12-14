@@ -572,13 +572,51 @@ export type MeetingBoardQuery = {
   pageSize?: number;
 };
 
+/** Hub board `summary` — full-window card counts (not page-1 invent). */
+export type MeetingBoardSummary = {
+  from?: string;
+  to?: string;
+  pre10Successful: number;
+  drrSuccessful: number;
+  scheduled: number;
+  cancelled: number;
+  successfulDateBasis?: string;
+  scheduleDateBasis?: string;
+};
+
 export type MeetingBoardPayload = {
   meetings: MeetingRecord[];
   quoteSentMeetings: MeetingRecord[];
   total: number;
   page: number;
   pageSize: number;
+  summary?: MeetingBoardSummary | null;
 };
+
+export function normalizeMeetingBoardSummary(raw: unknown): MeetingBoardSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const num = (value: unknown) => {
+    const n = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+  };
+  const text = (value: unknown) => {
+    const s = typeof value === "string" ? value.trim() : "";
+    return s || undefined;
+  };
+  return {
+    from: text(o.from),
+    to: text(o.to),
+    pre10Successful: num(o.pre10Successful ?? o.pre10_successful),
+    drrSuccessful: num(o.drrSuccessful ?? o.drr_successful),
+    scheduled: num(o.scheduled),
+    cancelled: num(o.cancelled),
+    successfulDateBasis: text(
+      o.successfulDateBasis ?? o.successful_date_basis,
+    ),
+    scheduleDateBasis: text(o.scheduleDateBasis ?? o.schedule_date_basis),
+  };
+}
 
 function readFlag(row: Record<string, unknown>, ...keys: string[]): boolean | undefined {
   for (const key of keys) {
@@ -750,7 +788,8 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
     quoteAmount > 0;
   const quoteLink = quoteGenerated ? quoteLinkRaw : "";
   const quoteSent = quoteFollow || readFlag(row, "quoteSent", "quote_sent") === true || quoteLead;
-  const flaggedSuccessful = quoteLead ? undefined : readFlag(row, "meetingSuccessful", "meeting_successful");
+  const flaggedSuccessful =
+    quoteLead ? undefined : readFlag(row, "meetingSuccessful", "meeting_successful") === true;
   const meetingSuccessfulAt = readString(row, "meetingSuccessfulAt", "meeting_successful_at");
   const meetingSuccessfulSource = readString(
     row,
@@ -759,11 +798,13 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
   );
   const progressLabel = readString(row, "progressLabel", "progress_label");
   const apiProgress = boardProgress(row);
+  const progressLooksSuccessful = apiProgress
+    ? isMeetingSuccessfulProgress(apiProgress)
+    : false;
+  // Prefer Hub flag OR successful progress — never let stale SCHEDULED progress clear the flag.
   const meetingSuccessful = quoteLead
     ? undefined
-    : apiProgress
-      ? isMeetingSuccessfulProgress(apiProgress)
-      : flaggedSuccessful;
+    : flaggedSuccessful === true || progressLooksSuccessful;
   const quoteDelayed = readFlag(row, "quoteDelayed", "quote_delayed") === true;
   const meetingStatus = quoteLead ? undefined : boardMeetingStatus(row);
   const cancelledAtRaw = meetingStatus === "CANCELLED" ? readString(row, "cancelledAt", "cancelled_at") : "";
@@ -775,20 +816,23 @@ function mapBoardRow(row: Record<string, unknown>, index: number, quoteLead: boo
   let status: MeetingStatus = "SCHEDULED";
   if (!quoteLead && when) status = slotProgress(date, startMin, endMin);
   // Soft-cancel: Progress must be CANCELLED even if older Hub still sends progress=SCHEDULED.
+  // If Hub flagged successful but progress still SCHEDULED, promote to a successful progress code.
   const progress = quoteLead
     ? undefined
     : meetingStatus === "CANCELLED"
       ? "CANCELLED"
-      : apiProgress
-        ?? (meetingSuccessful === true
+      : progressLooksSuccessful && apiProgress
+        ? apiProgress
+        : meetingSuccessful === true
           ? quoteSent
             ? "QUOTE_SENT_SUCCESSFUL"
             : "MEETING_SUCCESSFUL_QUOTE_PENDING"
-          : !meetingStarted
-            ? "SCHEDULED"
-            : slotEnded
-              ? "MEETING_ABANDONED"
-              : "IN_PROGRESS");
+          : apiProgress
+            ?? (!meetingStarted
+              ? "SCHEDULED"
+              : slotEnded
+                ? "MEETING_ABANDONED"
+                : "IN_PROGRESS");
   const needsOutcome =
     !quoteLead && meetingStatus !== "CANCELLED" && progress === "MEETING_ABANDONED";
   const appointmentId = readNumber(row, "appointmentId", "id", "Id");
@@ -932,6 +976,7 @@ export function recordsFromMeetingsBoard(
     total: meetingRows.length,
     page: 1,
     pageSize: meetingRows.length,
+    summary: null,
   };
 }
 
@@ -976,15 +1021,43 @@ export function meetingBoardQueryFromSearchParams(params: URLSearchParams): Meet
   return query;
 }
 
+/** Hub default pageSize is 25 (upcoming-biased) — FE loads the full window for the list. */
+const BOARD_HUB_PAGE_SIZE = 500;
+const BOARD_HUB_MAX_PAGES = 40;
+
+type BoardFetchJson = {
+  meetings?: MeetingRecord[];
+  quoteSentMeetings?: MeetingRecord[];
+  total?: number;
+  page?: number;
+  pageSize?: number;
+  summary?: unknown;
+  error?: string;
+};
+
+function meetingRowDedupeKey(row: MeetingRecord): string {
+  if (row.appointmentId != null) return `a:${row.appointmentId}`;
+  if (row.groupKey) return `g:${row.groupKey}:${row.date}:${row.startMin}`;
+  return `i:${row.id}:${row.date}:${row.startMin}`;
+}
+
+function mergeUniqueMeetings(
+  existing: MeetingRecord[],
+  incoming: MeetingRecord[],
+): MeetingRecord[] {
+  const seen = new Set(existing.map(meetingRowDedupeKey));
+  const next = [...existing];
+  for (const row of incoming) {
+    const key = meetingRowDedupeKey(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    next.push(row);
+  }
+  return next;
+}
+
 /** The meeting page calls this one route. Joins and filters happen on the server. */
 export async function loadMeetingBoard(query: MeetingBoardQuery = {}): Promise<MeetingBoardPayload> {
-  const params = new URLSearchParams();
-  if (typeof window !== "undefined") {
-    const role = window.localStorage.getItem(CRM_ROLE_STORAGE_KEY)?.trim() ?? "";
-    const username = window.localStorage.getItem(CRM_LOGIN_USERNAME_KEY)?.trim() ?? "";
-    if (role) params.set("role", role);
-    if (username) params.set("username", username);
-  }
   let scoped = query;
   // Unscoped boards routinely hit the proxy timeout — default to this month unless "all" is explicit.
   if (!scoped.allDates && !scoped.from && !scoped.to) {
@@ -995,39 +1068,98 @@ export async function loadMeetingBoard(query: MeetingBoardQuery = {}): Promise<M
       ...(dates?.to ? { to: dates.to } : {}),
     };
   }
-  if (scoped.from) params.set("from", scoped.from);
-  if (scoped.to) params.set("to", scoped.to);
-  for (const name of scoped.designerNames ?? []) params.append("designerName", name);
-  for (const name of scoped.salesNames ?? []) params.append("salesName", name);
-  for (const branch of scoped.branches ?? []) params.append("branch", branch);
-  for (const progress of scoped.progress ?? []) params.append("progress", progress);
-  for (const kind of scoped.meetingKinds ?? []) params.append("meetingKind", kind);
-  if (scoped.page) params.set("page", String(scoped.page));
-  if (scoped.pageSize) params.set("pageSize", String(scoped.pageSize));
-  const search = params.toString();
-  const res = await fetch(`/api/crm/meeting-management${search ? `?${search}` : ""}`, {
-    cache: "no-store",
-    credentials: "include",
-    headers: getCrmAuthHeaders({ Accept: "application/json" }),
-  });
-  const json = (await res.json().catch(() => ({}))) as {
-    meetings?: MeetingRecord[];
-    quoteSentMeetings?: MeetingRecord[];
-    total?: number;
-    page?: number;
-    pageSize?: number;
-    error?: string;
+
+  // UI Rows/pageSize is client-only — always ask Hub for a large page and walk all pages.
+  const hubPageSize = BOARD_HUB_PAGE_SIZE;
+
+  const buildParams = (page: number) => {
+    const params = new URLSearchParams();
+    if (typeof window !== "undefined") {
+      const role = window.localStorage.getItem(CRM_ROLE_STORAGE_KEY)?.trim() ?? "";
+      const username = window.localStorage.getItem(CRM_LOGIN_USERNAME_KEY)?.trim() ?? "";
+      if (role) params.set("role", role);
+      if (username) params.set("username", username);
+    }
+    if (scoped.from) params.set("from", scoped.from);
+    if (scoped.to) params.set("to", scoped.to);
+    for (const name of scoped.designerNames ?? []) params.append("designerName", name);
+    for (const name of scoped.salesNames ?? []) params.append("salesName", name);
+    for (const branch of scoped.branches ?? []) params.append("branch", branch);
+    for (const progress of scoped.progress ?? []) params.append("progress", progress);
+    for (const kind of scoped.meetingKinds ?? []) params.append("meetingKind", kind);
+    params.set("page", String(page));
+    params.set("pageSize", String(hubPageSize));
+    return params;
   };
-  if (!res.ok) throw new Error(json.error || "Could not load meetings.");
-  const meetings = Array.isArray(json.meetings) ? json.meetings : [];
-  const quoteSentMeetings = Array.isArray(json.quoteSentMeetings) ? json.quoteSentMeetings : [];
-  // Return board immediately — quote enrichment runs in the background via enrichMeetingBoardQuotes.
+
+  const fetchPage = async (page: number): Promise<BoardFetchJson> => {
+    const search = buildParams(page).toString();
+    const res = await fetch(`/api/crm/meeting-management?${search}`, {
+      cache: "no-store",
+      credentials: "include",
+      headers: getCrmAuthHeaders({ Accept: "application/json" }),
+    });
+    const json = (await res.json().catch(() => ({}))) as BoardFetchJson;
+    if (!res.ok) throw new Error(json.error || "Could not load meetings.");
+    return json;
+  };
+
+  // Page through Hub until the full from/to window is loaded (not just first 25 upcoming).
+  // Hub may ignore requested pageSize and cap at 25 — use the returned page size to walk pages.
+  const first = await fetchPage(1);
+  let meetings = Array.isArray(first.meetings) ? first.meetings : [];
+  let quoteSentMeetings = Array.isArray(first.quoteSentMeetings)
+    ? first.quoteSentMeetings
+    : [];
+  const summary = normalizeMeetingBoardSummary(first.summary);
+  let reportedTotal =
+    typeof first.total === "number" && Number.isFinite(first.total)
+      ? first.total
+      : meetings.length;
+  let lastBatchSize = meetings.length;
+  let page = 1;
+  const serverPageSize =
+    typeof first.pageSize === "number" && first.pageSize > 0
+      ? first.pageSize
+      : lastBatchSize > 0
+        ? lastBatchSize
+        : hubPageSize;
+
+  // Walk until a short page. Do not trust Hub `total` alone — it can equal the
+  // first page size (25) even when more month rows exist on later pages.
+  while (page < BOARD_HUB_MAX_PAGES && lastBatchSize >= serverPageSize) {
+    page += 1;
+    const next = await fetchPage(page);
+    const batch = Array.isArray(next.meetings) ? next.meetings : [];
+    lastBatchSize = batch.length;
+    if (batch.length === 0) break;
+    const before = meetings.length;
+    meetings = mergeUniqueMeetings(meetings, batch);
+    quoteSentMeetings = mergeUniqueMeetings(
+      quoteSentMeetings,
+      Array.isArray(next.quoteSentMeetings) ? next.quoteSentMeetings : [],
+    );
+    if (typeof next.total === "number" && Number.isFinite(next.total)) {
+      reportedTotal = Math.max(reportedTotal, next.total);
+    }
+    if (meetings.length === before) break;
+  }
+
+  const sorted = sortMeetingsForList(meetings).map((row, index) => ({
+    ...row,
+    order: index + 1,
+  }));
+
   return {
-    meetings,
-    quoteSentMeetings,
-    total: typeof json.total === "number" ? json.total : meetings.length,
-    page: typeof json.page === "number" ? json.page : scoped.page ?? 1,
-    pageSize: typeof json.pageSize === "number" ? json.pageSize : scoped.pageSize ?? meetings.length,
+    meetings: sorted,
+    quoteSentMeetings: sortMeetingsForList(quoteSentMeetings).map((row, index) => ({
+      ...row,
+      order: index + 1,
+    })),
+    total: Math.max(reportedTotal, sorted.length),
+    page: 1,
+    pageSize: hubPageSize,
+    summary,
   };
 }
 

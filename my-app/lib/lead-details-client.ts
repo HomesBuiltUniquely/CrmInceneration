@@ -29,6 +29,7 @@ import {
   extractInternalQuoteLink,
 } from "@/lib/crm-quote-links";
 import { mergeClearFloorPlanInDetail } from "@/lib/lead-detail-mapper";
+import { hubNumericLeadIdFromString } from "@/lib/recovery-pool-rows";
 import type { Lead } from "@/lib/data";
 function authHeaders(): HeadersInit {
   return getCrmAuthHeaders({ "Content-Type": "application/json" });
@@ -318,10 +319,11 @@ async function buildApiError(res: Response, fallback: string): Promise<Error> {
 }
 
 export async function getLeadDetail(leadType: CrmLeadType, id: string): Promise<Record<string, unknown>> {
+  const hubId = hubNumericLeadIdFromString(id);
   const maxAttempts = 3;
   let lastError: Error | null = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const res = await fetch(`/api/crm/lead/${leadType}/${id}`, {
+    const res = await fetch(`/api/crm/lead/${leadType}/${hubId}`, {
       cache: "no-store",
       credentials: "include",
       headers: authHeaders(),

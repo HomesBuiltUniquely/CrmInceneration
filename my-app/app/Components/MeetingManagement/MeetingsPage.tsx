@@ -6,11 +6,16 @@ import {
   collapseMeetingsByGroupKey,
   isQuoteDelayed,
   meetingBoardStats,
+  meetingSuccessfulDateKey,
+  meetingSuccessfulInDateRange,
   sortMeetingsForList,
   type MeetingRecord,
 } from "@/lib/meeting-management-data";
 import {
   isMeetingSuccessfulProgress,
+  isSuccessfulDrrMeeting,
+  isSuccessfulMeetingRow,
+  isSuccessfulPre10Meeting,
   MEETING_KIND_FILTER_OPTIONS,
   MEETING_PROGRESS_FILTER_OPTIONS,
   meetingKindMatchesFilter,
@@ -21,6 +26,7 @@ import { CRM_ROLE_STORAGE_KEY, getAuthApiBaseUrl, normalizeRole } from "@/lib/au
 import { getCrmAuthHeaders } from "@/lib/crm-client-auth";
 import { hierarchyUserDisplayName, type HierarchyUserLike } from "@/lib/hierarchy-user-display";
 import { resolveMeetingBoardDateKeys } from "@/lib/meeting-date-range";
+import type { MeetingBoardSummary } from "@/lib/meeting-management-api";
 import type { FilterDraft } from "./FilterModal";
 import { KpiCard } from "./KpiCard";
 import { MeetingHeaderMenus } from "./MeetingHeaderMenus";
@@ -40,24 +46,29 @@ const BRANCH_OPTIONS = [
 export function MeetingsPage({
   meetings,
   quoteSentMeetings,
+  boardSummary = null,
   loading,
   loadError,
   onShowCalendar,
   onShowQuoteSent,
   onShowQuoteDelayed,
   onShowMeetingSuccessful,
+  onShowDrrMeetingSuccessful,
   onView,
   onReschedule,
   onRetry,
 }: {
   meetings: MeetingRecord[];
   quoteSentMeetings: MeetingRecord[];
+  /** Hub full-window card counts — never invent from paginated meetings[]. */
+  boardSummary?: MeetingBoardSummary | null;
   loading: boolean;
   loadError: string;
   onShowCalendar: () => void;
   onShowQuoteSent: () => void;
   onShowQuoteDelayed: () => void;
   onShowMeetingSuccessful: () => void;
+  onShowDrrMeetingSuccessful: () => void;
   onView: (row: MeetingRecord) => void;
   onReschedule: (row: MeetingRecord) => void;
   onRetry: () => void;
@@ -98,22 +109,60 @@ export function MeetingsPage({
   );
   const progressFilter: MeetingProgress[] = filters.meetingSuccessful ? ["MEETING_SUCCESSFUL"] : filters.progress;
   const monthMeetings = useMemo(
-    () => meetings.filter((row) => dateInBoardRange(row.date, boardDates)),
+    () =>
+      meetings.filter(
+        (row) =>
+          dateInBoardRange(row.date, boardDates) ||
+          dateInBoardRange(meetingSuccessfulDateKey(row), boardDates),
+      ),
     [meetings, boardDates],
   );
   const monthQuoteSent = useMemo(
     () => quoteSentMeetings.filter((row) => dateInBoardRange(row.date, boardDates)),
     [quoteSentMeetings, boardDates],
   );
-  const stats = useMemo(() => meetingBoardStats(monthMeetings), [monthMeetings]);
-  const quoteDelayedCount = useMemo(() => monthMeetings.filter((row) => isQuoteDelayed(row)).length, [monthMeetings]);
+  const fallbackStats = useMemo(
+    () => meetingBoardStats(monthMeetings, boardDates),
+    [monthMeetings, boardDates],
+  );
+  // Prefer Hub summary for Scheduled / Cancelled / Pre-10 / DRR (full window).
+  const scheduledCount = boardSummary?.scheduled ?? fallbackStats.scheduled;
+  const cancelledCount = boardSummary?.cancelled ?? fallbackStats.cancelled;
+  const pre10SuccessfulCount =
+    boardSummary?.pre10Successful ?? fallbackStats.meetingSuccessfulPre10;
+  const drrSuccessfulCount =
+    boardSummary?.drrSuccessful ?? fallbackStats.meetingSuccessfulDrr;
+  const cancelledPct =
+    scheduledCount + cancelledCount > 0
+      ? Math.round((cancelledCount / (scheduledCount + cancelledCount)) * 1000) / 10
+      : fallbackStats.cancelledPct;
+  const quoteDelayedCount = useMemo(
+    () => monthMeetings.filter((row) => isQuoteDelayed(row)).length,
+    [monthMeetings],
+  );
+  const isThisMonthPreset = !filters.preset || filters.preset === "this-month";
+  const drrSuccessfulActive =
+    filters.meetingSuccessful && filters.meetingKinds.length === 1 && filters.meetingKinds[0] === "DRR";
+  const pre10SuccessfulActive =
+    filters.meetingSuccessful &&
+    (filters.meetingKinds.length === 0 ||
+      (filters.meetingKinds.length === 1 && filters.meetingKinds[0] === "PRE10"));
+  const rangeLabel = useMemo(
+    () => summaryRangeLabel(boardSummary, filters.preset, boardDates),
+    [boardDates, boardSummary, filters.preset],
+  );
 
   const filtered = useMemo(() => {
     const focused = filters.quoteSent || filters.quoteDelayed;
     const source = filters.quoteSent ? quoteSentMeetings : meetings;
     const needle = filters.q.trim().toLowerCase();
     const matched = sortMeetingsForList(source.filter((row) => {
-      if (!dateInBoardRange(row.date, boardDates)) return false;
+      const inAppointRange = dateInBoardRange(row.date, boardDates);
+      if (filters.meetingSuccessful) {
+        if (!meetingSuccessfulInDateRange(row, boardDates)) return false;
+      } else if (!inAppointRange) {
+        return false;
+      }
       if (filters.designerIds.length && !filters.designerIds.includes(row.assignee)) return false;
       if (filters.salesIds.length && !filters.salesIds.includes(row.assignedSalesName ?? "")) return false;
       if (filters.branchIds.length && !filters.branchIds.some((branch) => sameBranch(row.branch, branch))) return false;
@@ -139,12 +188,15 @@ export function MeetingsPage({
         return false;
       }
       if (filters.quoteDelayed && !isQuoteDelayed(row)) return false;
-      if (
-        filters.meetingSuccessful &&
-        row.meetingSuccessful !== true &&
-        !isMeetingSuccessfulProgress(row.progress)
-      ) {
-        return false;
+      if (filters.meetingSuccessful) {
+        const kinds = filters.meetingKinds;
+        if (kinds.length === 1 && kinds[0] === "DRR") {
+          if (!isSuccessfulDrrMeeting(row)) return false;
+        } else if (kinds.length === 1 && kinds[0] === "PRE10") {
+          if (!isSuccessfulPre10Meeting(row)) return false;
+        } else if (!isSuccessfulMeetingRow(row)) {
+          return false;
+        }
       }
       if (!focused && !matchesTab(row, filters.tab)) return false;
       if (!focused && filters.overdue && !row.needsOutcome) return false;
@@ -200,7 +252,7 @@ export function MeetingsPage({
                 <rect x="2.5" y="3.5" width="11" height="10" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
                 <path d="M2.5 6.5h11M5.5 2.5v2M10.5 2.5v2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
               </svg>
-              {periodNote(filters.preset, boardDates)}
+              {rangeLabel}
             </span>
           </div>
         </div>
@@ -261,12 +313,78 @@ export function MeetingsPage({
         </div>
       </header>
 
-      <section className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-2" aria-label="Meeting totals">
-        <KpiCard ready={!loading} label="Scheduled" value={stats.scheduled} hint="Upcoming meetings" chip={`${numberFormat.format(stats.today)} today`} chipClass="bg-[#E0ECFF] text-[#1E40AF]" iconClass="bg-[#E0ECFF] text-[#1D4ED8]" icon={<CalIcon />} />
-        <KpiCard ready={!loading} label="Meeting successful" value={stats.meetingSuccessful} hint="Successful meetings" chip="Yes" chipClass="bg-[#E0ECFF] text-[#1E40AF]" iconClass="bg-[#E0ECFF] text-[#1D4ED8]" icon={<CheckIcon />} active={filters.meetingSuccessful} onClick={onShowMeetingSuccessful} />
-        <KpiCard ready={!loading} label="Cancelled" value={stats.cancelled} hint="Cancelled meetings" chip={`${stats.cancelledPct}%`} chipClass="bg-[#FEF3C7] text-[#92400E]" iconClass="bg-[#FEF3F2] text-[#B42318]" icon={<XIcon />} />
-        <KpiCard ready={!loading} label="Quotes sent" value={monthQuoteSent.length} hint="Sales Admin leads" chip="Won + lost" chipClass="bg-[#F0FDF4] text-[#15803D]" iconClass="bg-[#F0FDF4] text-[#15803D]" icon={<DocIcon />} active={filters.quoteSent} onClick={onShowQuoteSent} />
-        <KpiCard ready={!loading} label="Quote delayed" value={quoteDelayedCount} hint="After meeting successful" chip="Over 4 hours" chipClass="bg-[#FEF3F2] text-[#B42318]" iconClass="bg-[#FEF3F2] text-[#B42318]" icon={<ClockIcon />} active={filters.quoteDelayed} onClick={onShowQuoteDelayed} />
+      <section
+        className="mt-3 grid grid-cols-2 items-stretch gap-2 sm:grid-cols-3 xl:grid-cols-6"
+        aria-label="Meeting totals"
+      >
+        <KpiCard
+          ready={!loading}
+          label="Scheduled"
+          value={scheduledCount}
+          hint="Upcoming meetings"
+          chip={isThisMonthPreset ? "This month" : rangeLabel}
+          chipClass="bg-[#E0ECFF] text-[#1E40AF]"
+          iconClass="bg-[#E0ECFF] text-[#1D4ED8]"
+          icon={<CalIcon />}
+        />
+        <KpiCard
+          ready={!loading}
+          label="Pre-10 successful"
+          value={pre10SuccessfulCount}
+          hint="Meeting successful"
+          chip={isThisMonthPreset ? "This month" : "Pre-10"}
+          chipClass="bg-[#E0ECFF] text-[#1E40AF]"
+          iconClass="bg-[#E0ECFF] text-[#1D4ED8]"
+          icon={<CheckIcon />}
+          active={pre10SuccessfulActive}
+          onClick={onShowMeetingSuccessful}
+        />
+        <KpiCard
+          ready={!loading}
+          label="DRR successful"
+          value={drrSuccessfulCount}
+          hint="DRR meeting successful"
+          chip={isThisMonthPreset ? "This month" : "DRR"}
+          chipClass="bg-[#EEF2FF] text-[#3730A3]"
+          iconClass="bg-[#EEF2FF] text-[#4338CA]"
+          icon={<CheckIcon />}
+          active={drrSuccessfulActive}
+          onClick={onShowDrrMeetingSuccessful}
+        />
+        <KpiCard
+          ready={!loading}
+          label="Cancelled"
+          value={cancelledCount}
+          hint="Cancelled meetings"
+          chip={`${cancelledPct}%`}
+          chipClass="bg-[#FEF3C7] text-[#92400E]"
+          iconClass="bg-[#FEF3F2] text-[#B42318]"
+          icon={<XIcon />}
+        />
+        <KpiCard
+          ready={!loading}
+          label="Quotes sent"
+          value={monthQuoteSent.length}
+          hint="Sales Admin leads"
+          chip="Won + lost"
+          chipClass="bg-[#F0FDF4] text-[#15803D]"
+          iconClass="bg-[#F0FDF4] text-[#15803D]"
+          icon={<DocIcon />}
+          active={filters.quoteSent}
+          onClick={onShowQuoteSent}
+        />
+        <KpiCard
+          ready={!loading}
+          label="Quote delayed"
+          value={quoteDelayedCount}
+          hint="After meeting successful"
+          chip="Over 4 hours"
+          chipClass="bg-[#FEF3F2] text-[#B42318]"
+          iconClass="bg-[#FEF3F2] text-[#B42318]"
+          icon={<ClockIcon />}
+          active={filters.quoteDelayed}
+          onClick={onShowQuoteDelayed}
+        />
       </section>
 
       <section className="mt-4 overflow-visible rounded-[18px] border border-[#E3E8EE] bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
@@ -318,17 +436,34 @@ export function MeetingsPage({
   );
 }
 
-function periodNote(preset: string, dates: { from?: string; to?: string } | null): string {
-  if (preset === "all" || !dates?.from || !dates.to) return "All dates";
-  if (!preset || preset === "this-month") {
-    return new Date().toLocaleDateString("en-IN", { month: "short", year: "numeric" });
+/** Prefer Hub summary.from/to for the month chip (e.g. Dec 2026). */
+function summaryRangeLabel(
+  summary: MeetingBoardSummary | null | undefined,
+  preset: string,
+  dates: { from?: string; to?: string } | null,
+): string {
+  const fromKey = summary?.from || dates?.from;
+  const toKey = summary?.to || dates?.to;
+  if (preset === "all" && !fromKey && !toKey) return "All dates";
+  if (!fromKey || !toKey) {
+    if (!preset || preset === "this-month") {
+      return new Date().toLocaleDateString("en-IN", { month: "short", year: "numeric" });
+    }
+    return "All dates";
   }
-  const from = new Date(`${dates.from}T00:00:00`);
-  const to = new Date(`${dates.to}T00:00:00`);
-  const sameMonth = from.getFullYear() === to.getFullYear() && from.getMonth() === to.getMonth();
-  if (sameMonth) return from.toLocaleDateString("en-IN", { month: "short", year: "numeric" });
+  const from = new Date(`${fromKey}T00:00:00`);
+  const to = new Date(`${toKey}T00:00:00`);
+  const sameMonth =
+    from.getFullYear() === to.getFullYear() && from.getMonth() === to.getMonth();
+  if (sameMonth) {
+    return from.toLocaleDateString("en-IN", { month: "short", year: "numeric" });
+  }
   const start = from.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
-  const end = to.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  const end = to.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
   return `${start} – ${end}`;
 }
 
