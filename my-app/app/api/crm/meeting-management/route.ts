@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
     if (role) url.searchParams.set("role", role);
     if (username) url.searchParams.set("username", username);
     url.searchParams.set("scope", scopeForRole(role));
-    for (const key of ["from", "to", "page", "pageSize"] as const) {
+    for (const key of ["from", "to", "page", "pageSize", "search"] as const) {
       const value = (req.nextUrl.searchParams.get(key) ?? "").trim();
       if (value) url.searchParams.set(key, value);
     }

@@ -66,6 +66,7 @@ function boardQueryKey(query: MeetingBoardQuery): string {
     branches: query.branches ?? [],
     progress: query.progress ?? [],
     meetingKinds: query.meetingKinds ?? [],
+    search: query.search ?? "",
   });
 }
 
