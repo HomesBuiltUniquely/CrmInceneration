@@ -330,6 +330,8 @@ export default function LeadDiscussionChat({
   const typingActiveRef = useRef(false);
   const historyFallbackTimerRef = useRef(0);
   const wsCapsRef = useRef({ history: false, seen: false });
+  /** True after this socket has completed join (history). Prevents typing before the room is joined. */
+  const wsJoinedRef = useRef(false);
 
   /** Hub uses lead_identifier as the chat thread key when present (numeric route id can collide). */
   const threadKey = useMemo(
@@ -514,7 +516,7 @@ export default function LeadDiscussionChat({
 
   const emitTyping = useCallback((typing: boolean) => {
     const socket = socketRef.current;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    if (!socket || socket.readyState !== WebSocket.OPEN || !wsJoinedRef.current) return;
     if (typingActiveRef.current === typing) return;
     typingActiveRef.current = typing;
     socket.send(JSON.stringify({ action: "typing", typing }));
@@ -570,6 +572,10 @@ export default function LeadDiscussionChat({
 
     const connect = () => {
       if (cancelled) return;
+      wsJoinedRef.current = false;
+      loadedRef.current = false;
+      wsCapsRef.current = { history: false, seen: false };
+      typingActiveRef.current = false;
       const token = readStoredCrmToken();
       if (!token) {
         setError("Sign in to use lead chat.");
@@ -579,6 +585,7 @@ export default function LeadDiscussionChat({
       socketRef.current = socket;
       socket.onopen = () => {
         if (socketRef.current !== socket) return;
+        wsJoinedRef.current = false;
         socket.send(JSON.stringify({ action: "auth", token: token.replace(/^Bearer\s+/i, "") }));
       };
       socket.onmessage = (event) => {
@@ -610,6 +617,7 @@ export default function LeadDiscussionChat({
           return;
         }
         if (data.type === "history" && data.thread) {
+          wsJoinedRef.current = true;
           wsCapsRef.current.history = true;
           wsCapsRef.current.seen = true;
           backoff = 1000;
@@ -646,6 +654,7 @@ export default function LeadDiscussionChat({
           return;
         }
         if (data.type === "joined") {
+          wsJoinedRef.current = true;
           backoff = 1000;
           setLive(true);
           setError("");
@@ -725,13 +734,18 @@ export default function LeadDiscussionChat({
         if (data.type === "error") {
           const errorText = data.error || "Could not send the message.";
           settle(data.requestId, errorText);
-          if (!data.requestId && errorText !== "Unknown chat action.") {
+          if (
+            !data.requestId &&
+            errorText !== "Unknown chat action." &&
+            !errorText.startsWith("Join the lead before typing")
+          ) {
             setError(errorText);
           }
         }
       };
       socket.onclose = () => {
         if (socketRef.current === socket) socketRef.current = null;
+        wsJoinedRef.current = false;
         setLive(false);
         if (!loadedRef.current) {
           setError("Could not load the conversation. Reconnecting.");
@@ -1128,35 +1142,7 @@ export default function LeadDiscussionChat({
     () => participantNameMap(messages, onlineUsers, users),
     [messages, onlineUsers, users],
   );
-  const chatAudience = useMemo(() => {
-    const map = new Map<string, MentionUser>();
-    const put = (id: string, name: string, username: string, role?: string) => {
-      if (!id) return;
-      const existing = map.get(id);
-      map.set(id, {
-        id,
-        name: name || existing?.name || "",
-        username: username || existing?.username || "",
-        role: role || existing?.role,
-      });
-    };
-    for (const message of messages) {
-      put(String(message.senderId), message.senderName, message.senderUsername);
-      for (const reader of message.seenBy ?? []) {
-        put(String(reader.id), reader.name, reader.username);
-      }
-    }
-    for (const user of onlineUsers) {
-      put(String(user.id), user.name, user.username);
-    }
-    for (const user of users) {
-      put(String(user.id), user.name, user.username, user.role);
-    }
-    if (viewer?.id) {
-      put(String(viewer.id), viewer.name, viewer.username);
-    }
-    return [...map.values()];
-  }, [messages, onlineUsers, users, viewer]);
+  const chatAudience = useMemo(() => scopeMentionUsers(users), [scopeMentionUsers, users]);
   const visibleCount = messages.filter((message) => !message.isDeleted).length;
   const activePin =
     pins.length > 0 ? pins[Math.min(pinBannerIndex, pins.length - 1)] : undefined;

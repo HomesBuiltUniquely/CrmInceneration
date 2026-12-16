@@ -5,10 +5,8 @@ function mentionUserRoleKey(user: MentionUser): string {
   const raw = String(user.role ?? "").trim();
   const normalized = normalizeRole(raw.replace(/^ROLE_/i, ""));
   if (normalized) return normalized;
-  // Fallback for free-text labels from Hub.
   const lower = raw.toLowerCase();
-  if (lower.includes("super admin") || lower === "admin") return "SUPER_ADMIN";
-  if (lower.includes("sales admin")) return "SALES_ADMIN";
+  if (lower.includes("super admin")) return "SUPER_ADMIN";
   if (lower.includes("leads manager") || lower.includes("sales manager") || lower === "manager") {
     return "SALES_MANAGER";
   }
@@ -17,11 +15,7 @@ function mentionUserRoleKey(user: MentionUser): string {
 }
 
 function isSuperAdminRole(role: string): boolean {
-  return role === "SUPER_ADMIN" || role === "ADMIN";
-}
-
-function isSalesAdminRole(role: string): boolean {
-  return role === "SALES_ADMIN";
+  return role === "SUPER_ADMIN";
 }
 
 function isSalesManagerRole(role: string): boolean {
@@ -30,42 +24,6 @@ function isSalesManagerRole(role: string): boolean {
 
 function isSalesExecutiveRole(role: string): boolean {
   return role === "SALES_EXECUTIVE";
-}
-
-function namesRoughlyMatch(left: string, right: string): boolean {
-  const a = left.trim().toLowerCase();
-  const b = right.trim().toLowerCase();
-  if (!a || !b) return false;
-  if (a === b) return true;
-  if (a.includes(b) || b.includes(a)) return true;
-  const aParts = a.split(/\s+/).filter(Boolean);
-  const bParts = b.split(/\s+/).filter(Boolean);
-  if (aParts[0] && bParts[0] && aParts[0] === bParts[0] && aParts[0].length >= 3) return true;
-  return false;
-}
-
-function userMatchesHint(user: MentionUser, hint: string): boolean {
-  const value = hint.trim();
-  if (!value) return false;
-  return (
-    namesRoughlyMatch(user.name, value) ||
-    namesRoughlyMatch(user.username, value) ||
-    namesRoughlyMatch(user.username.replace(/^@/, ""), value)
-  );
-}
-
-function pickOne(
-  users: MentionUser[],
-  predicate: (user: MentionUser) => boolean,
-  hint?: string,
-): MentionUser | undefined {
-  const pool = users.filter(predicate);
-  if (pool.length === 0) return undefined;
-  if (hint?.trim()) {
-    const matched = pool.find((user) => userMatchesHint(user, hint));
-    if (matched) return matched;
-  }
-  return pool[0];
 }
 
 function excludeSelf(users: MentionUser[], viewer?: { id?: string; username?: string }): MentionUser[] {
@@ -79,30 +37,32 @@ function excludeSelf(users: MentionUser[], viewer?: { id?: string; username?: st
   });
 }
 
-function viewerRoleBucket(viewerRoleKey: string): "SALES_EXECUTIVE" | "SALES_ADMIN" | "OTHER" {
-  const viewer = normalizeRole(viewerRoleKey);
-  const compact = viewer.replace(/_/g, "");
-  if (
-    viewer === "SALES_EXECUTIVE" ||
-    compact === "SALESEXECUTIVE" ||
-    (viewer.includes("SALES") && viewer.includes("EXECUTIVE"))
-  ) {
-    return "SALES_EXECUTIVE";
-  }
-  if (viewer === "SALES_ADMIN" || compact === "SALESADMIN" || (viewer.includes("SALES") && viewer.includes("ADMIN"))) {
-    return "SALES_ADMIN";
-  }
-  return "OTHER";
+function hierarchyRank(user: MentionUser): number {
+  const role = mentionUserRoleKey(user);
+  if (isSuperAdminRole(role)) return 0;
+  if (isSalesManagerRole(role)) return 1;
+  if (isSalesExecutiveRole(role)) return 2;
+  return 99;
+}
+
+/** Super Admin → Sales Manager → Sales Executive (discussion audience order). */
+export function sortDiscussionStakeholders(users: MentionUser[]): MentionUser[] {
+  return [...users].sort((left, right) => {
+    const byRank = hierarchyRank(left) - hierarchyRank(right);
+    if (byRank !== 0) return byRank;
+    const leftLabel = (left.name || left.username).trim();
+    const rightLabel = (right.name || right.username).trim();
+    return leftLabel.localeCompare(rightLabel, undefined, { sensitivity: "base" });
+  });
 }
 
 /**
- * Sales Executive → exactly that lead's Sales Manager, one Sales Admin, one Super Admin (max 3).
- * Sales Admin → Super Admin, that lead's Sales Executive, one Leads/Sales Manager (max 3).
- * Other roles → unfiltered (minus self).
+ * Lead discussion @mentions and read receipts: Super Admin, this lead's Sales Executive,
+ * and that executive's Sales Manager. Hub returns the scoped list; we order and drop self.
  */
 export function filterMentionUsersForViewer(
   users: MentionUser[],
-  viewerRoleKey: string,
+  _viewerRoleKey: string,
   options?: {
     salesManagerName?: string;
     assigneeName?: string;
@@ -111,81 +71,21 @@ export function filterMentionUsersForViewer(
     viewerName?: string;
   },
 ): MentionUser[] {
-  const withoutSelf = excludeSelf(users, {
-    id: options?.viewerId,
-    username: options?.viewerUsername,
+  const scoped = users.filter((user) => {
+    const role = mentionUserRoleKey(user);
+    return (
+      isSuperAdminRole(role) || isSalesManagerRole(role) || isSalesExecutiveRole(role)
+    );
   });
-
-  let bucket = viewerRoleBucket(viewerRoleKey);
-
-  // If role storage is missing/wrong but this lead is assigned to the viewer, treat as SE.
-  if (
-    bucket === "OTHER" &&
-    options?.assigneeName &&
-    (userMatchesHint(
-      {
-        id: options.viewerId ?? "",
-        name: options.viewerName ?? "",
-        username: options.viewerUsername ?? "",
-      },
-      options.assigneeName,
-    ) ||
-      userMatchesHint(
-        {
-          id: options.viewerId ?? "",
-          name: options.viewerUsername ?? "",
-          username: options.viewerUsername ?? "",
-        },
-        options.assigneeName,
-      ))
-  ) {
-    bucket = "SALES_EXECUTIVE";
-  }
-
-  if (bucket === "SALES_EXECUTIVE") {
-    const manager = pickOne(
-      withoutSelf,
-      (user) => isSalesManagerRole(mentionUserRoleKey(user)),
-      options?.salesManagerName,
-    );
-    const salesAdmin = pickOne(withoutSelf, (user) => isSalesAdminRole(mentionUserRoleKey(user)));
-    const superAdmin = pickOne(withoutSelf, (user) => isSuperAdminRole(mentionUserRoleKey(user)));
-    return [manager, salesAdmin, superAdmin].filter((user): user is MentionUser => Boolean(user));
-  }
-
-  if (bucket === "SALES_ADMIN") {
-    const superAdmin = pickOne(withoutSelf, (user) => isSuperAdminRole(mentionUserRoleKey(user)));
-    const salesExecutive = pickOne(
-      withoutSelf,
-      (user) => isSalesExecutiveRole(mentionUserRoleKey(user)),
-      options?.assigneeName,
-    );
-    const leadsManager = pickOne(
-      withoutSelf,
-      (user) => isSalesManagerRole(mentionUserRoleKey(user)),
-      options?.salesManagerName,
-    );
-    return [superAdmin, salesExecutive, leadsManager].filter((user): user is MentionUser => Boolean(user));
-  }
-
-  return withoutSelf;
+  return sortDiscussionStakeholders(
+    excludeSelf(scoped, {
+      id: options?.viewerId,
+      username: options?.viewerUsername,
+    }),
+  );
 }
 
 /** @deprecated kept for callers that only need the role allow-check */
-export function allowedMentionRoleKeysForViewer(viewerRoleKey: string): Set<string> | null {
-  const viewer = normalizeRole(viewerRoleKey);
-  if (viewer === "SALES_EXECUTIVE") {
-    return new Set(["SALES_MANAGER", "MANAGER", "LEADS_MANAGER", "SALES_ADMIN", "SUPER_ADMIN", "ADMIN"]);
-  }
-  if (viewer === "SALES_ADMIN") {
-    return new Set([
-      "SUPER_ADMIN",
-      "ADMIN",
-      "SALES_EXECUTIVE",
-      "SALES_MANAGER",
-      "MANAGER",
-      "LEADS_MANAGER",
-    ]);
-  }
-  return null;
+export function allowedMentionRoleKeysForViewer(_viewerRoleKey: string): Set<string> | null {
+  return new Set(["SUPER_ADMIN", "SALES_MANAGER", "MANAGER", "LEADS_MANAGER", "SALES_EXECUTIVE"]);
 }
