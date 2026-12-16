@@ -5,7 +5,6 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   collapseMeetingsByGroupKey,
   isQuoteDelayed,
-  meetingBoardStats,
   meetingSuccessfulDateKey,
   meetingSuccessfulInDateRange,
   sortMeetingsForList,
@@ -121,21 +120,15 @@ export function MeetingsPage({
     () => quoteSentMeetings.filter((row) => dateInBoardRange(row.date, boardDates)),
     [quoteSentMeetings, boardDates],
   );
-  const fallbackStats = useMemo(
-    () => meetingBoardStats(monthMeetings, boardDates),
-    [monthMeetings, boardDates],
-  );
-  // Prefer Hub summary for Scheduled / Cancelled / Pre-10 / DRR (full window).
-  const scheduledCount = boardSummary?.scheduled ?? fallbackStats.scheduled;
-  const cancelledCount = boardSummary?.cancelled ?? fallbackStats.cancelled;
-  const pre10SuccessfulCount =
-    boardSummary?.pre10Successful ?? fallbackStats.meetingSuccessfulPre10;
-  const drrSuccessfulCount =
-    boardSummary?.drrSuccessful ?? fallbackStats.meetingSuccessfulDrr;
+  // Hub summary is the full window. Never recount these four cards from meetings[].
+  const scheduledCount = boardSummary?.scheduled ?? 0;
+  const cancelledCount = boardSummary?.cancelled ?? 0;
+  const pre10SuccessfulCount = boardSummary?.pre10Successful ?? 0;
+  const drrSuccessfulCount = boardSummary?.drrSuccessful ?? 0;
   const cancelledPct =
     scheduledCount + cancelledCount > 0
       ? Math.round((cancelledCount / (scheduledCount + cancelledCount)) * 1000) / 10
-      : fallbackStats.cancelledPct;
+      : 0;
   const quoteDelayedCount = useMemo(
     () => monthMeetings.filter((row) => isQuoteDelayed(row)).length,
     [monthMeetings],
@@ -157,11 +150,14 @@ export function MeetingsPage({
     const source = filters.quoteSent ? quoteSentMeetings : meetings;
     const needle = filters.q.trim().toLowerCase();
     const matched = sortMeetingsForList(source.filter((row) => {
-      const inAppointRange = dateInBoardRange(row.date, boardDates);
-      if (filters.meetingSuccessful) {
-        if (!meetingSuccessfulInDateRange(row, boardDates)) return false;
-      } else if (!inAppointRange) {
-        return false;
+      // Search hits are across all time. Cards stay on summary for the selected dates.
+      if (!needle) {
+        const inAppointRange = dateInBoardRange(row.date, boardDates);
+        if (filters.meetingSuccessful) {
+          if (!meetingSuccessfulInDateRange(row, boardDates)) return false;
+        } else if (!inAppointRange) {
+          return false;
+        }
       }
       if (filters.designerIds.length && !filters.designerIds.includes(row.assignee)) return false;
       if (filters.salesIds.length && !filters.salesIds.includes(row.assignedSalesName ?? "")) return false;
@@ -201,9 +197,7 @@ export function MeetingsPage({
       if (!focused && !matchesTab(row, filters.tab)) return false;
       if (!focused && filters.overdue && !row.needsOutcome) return false;
       if (!focused && filters.labels.length && !filters.labels.some((label) => label.toLowerCase() === row.meetingType.toLowerCase())) return false;
-      if (!needle) return true;
-      const hay = `${row.customer} ${row.leadId ?? ""} ${row.assignee} ${row.phone} ${row.salesName ?? ""} ${row.assignedSalesName ?? ""} ${row.meetingKind ?? ""}`.toLowerCase();
-      return hay.includes(needle);
+      return true;
     }));
     // Progress filters need every matching attempt; otherwise collapse lead+kind to latest only.
     if (!focused && progressFilter.length === 0) {

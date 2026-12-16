@@ -38,11 +38,8 @@ import {
 } from "@/lib/meeting-management-data";
 import {
   drrProgressDisplayLabel,
-  hubMeetingKindQueryCodes,
-  hubProgressQueryCodes,
   isDesignRefinementMeetingLabel,
   isMeetingSuccessfulProgress,
-  MEETING_PROGRESS_CODES,
   normalizeMeetingProgressCode,
   resolveMeetingKind,
   type MeetingKind,
@@ -566,8 +563,10 @@ export type MeetingBoardQuery = {
   salesNames?: string[];
   branches?: string[];
   progress?: MeetingProgress[];
-  /** Repeatable Hub filter: PRE10 / DRR. */
+  /** Repeatable Hub filter: PRE10 / DRR. List only — Hub ignores this on summary cards. */
   meetingKinds?: Array<"PRE10" | "DRR">;
+  /** Customer / phone / email / designer / sales. Hub ignores this on summary cards. */
+  search?: string;
   page?: number;
   pageSize?: number;
 };
@@ -577,11 +576,14 @@ export type MeetingBoardSummary = {
   from?: string;
   to?: string;
   pre10Successful: number;
+  pre10SuccessfulTest?: number;
+  pre10SuccessfulAll?: number;
   drrSuccessful: number;
   scheduled: number;
   cancelled: number;
   successfulDateBasis?: string;
   scheduleDateBasis?: string;
+  countBasis?: string;
 };
 
 export type MeetingBoardPayload = {
@@ -608,6 +610,8 @@ export function normalizeMeetingBoardSummary(raw: unknown): MeetingBoardSummary 
     from: text(o.from),
     to: text(o.to),
     pre10Successful: num(o.pre10Successful ?? o.pre10_successful),
+    pre10SuccessfulTest: num(o.pre10SuccessfulTest ?? o.pre10_successful_test),
+    pre10SuccessfulAll: num(o.pre10SuccessfulAll ?? o.pre10_successful_all),
     drrSuccessful: num(o.drrSuccessful ?? o.drr_successful),
     scheduled: num(o.scheduled),
     cancelled: num(o.cancelled),
@@ -615,6 +619,7 @@ export function normalizeMeetingBoardSummary(raw: unknown): MeetingBoardSummary 
       o.successfulDateBasis ?? o.successful_date_basis,
     ),
     scheduleDateBasis: text(o.scheduleDateBasis ?? o.schedule_date_basis),
+    countBasis: text(o.countBasis ?? o.count_basis),
   };
 }
 
@@ -992,11 +997,6 @@ export function meetingBoardQueryFromSearchParams(params: URLSearchParams): Meet
   const dates = allDates
     ? null
     : resolveMeetingBoardDateKeys(presetRaw, params.get("dateFrom") ?? "", params.get("dateTo") ?? "");
-  const progress = split(params.get("progress"))
-    .map((value) => value.trim().toUpperCase().replace(/[\s-]+/g, "_"))
-    .filter((value): value is MeetingProgress =>
-      (MEETING_PROGRESS_CODES as readonly string[]).includes(value),
-    );
   const query: MeetingBoardQuery = { allDates };
   if (dates?.from) query.from = dates.from;
   if (dates?.to) query.to = dates.to;
@@ -1006,18 +1006,10 @@ export function meetingBoardQueryFromSearchParams(params: URLSearchParams): Meet
   if (designers.length) query.designerNames = designers;
   if (sales.length) query.salesNames = sales;
   if (branches.length) query.branches = branches;
-  const meetingKinds = split(params.get("meetingKinds"))
-    .map((value) => value.trim().toUpperCase())
-    .filter((value): value is "PRE10" | "DRR" => value === "PRE10" || value === "DRR");
-  if (progress.length) {
-    const hubProgress = hubProgressQueryCodes(progress);
-    if (hubProgress.length) query.progress = hubProgress;
-  }
-  const kindsForHub = hubMeetingKindQueryCodes(meetingKinds, progress);
-  if (kindsForHub.length) query.meetingKinds = kindsForHub;
-  if (params.get("meetingSuccessful") === "1") {
-    query.progress = [...new Set([...(query.progress ?? []), "MEETING_SUCCESSFUL" as MeetingProgress])];
-  }
+  // Kind and progress stay on the list. Hub ignores them for summary, and sending
+  // them used to reload the board and replace the full-window card counts.
+  const search = (params.get("q") ?? "").trim();
+  if (search) query.search = search;
   return query;
 }
 
@@ -1087,6 +1079,7 @@ export async function loadMeetingBoard(query: MeetingBoardQuery = {}): Promise<M
     for (const branch of scoped.branches ?? []) params.append("branch", branch);
     for (const progress of scoped.progress ?? []) params.append("progress", progress);
     for (const kind of scoped.meetingKinds ?? []) params.append("meetingKind", kind);
+    if (scoped.search) params.set("search", scoped.search);
     params.set("page", String(page));
     params.set("pageSize", String(hubPageSize));
     return params;

@@ -6,7 +6,6 @@ import { cn } from "@/lib/cn";
 import {
   formatMeetingValue,
   isQuoteDelayed,
-  meetingBoardStats,
   meetingSuccessfulDateKey,
   MEETING_TYPES,
   type MeetingRecord,
@@ -215,14 +214,18 @@ export default function MeetingCalendarView({
   const viewingCurrentMonth = anchor.getFullYear() === today.getFullYear() && anchor.getMonth() === today.getMonth();
   const monthLabel = anchor.toLocaleDateString("en-IN", { month: "short", year: "numeric" });
   const monthTitle = anchor.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
-  const monthDateRange = useMemo(() => {
-    const [y, m] = monthKey.split("-").map(Number);
-    const last = new Date(y, m, 0).getDate();
-    return {
-      from: `${monthKey}-01`,
-      to: `${monthKey}-${String(last).padStart(2, "0")}`,
-    };
-  }, [monthKey]);
+  const summaryChip = useMemo(() => {
+    const fromKey = boardSummary?.from;
+    const toKey = boardSummary?.to;
+    if (!fromKey || !toKey) return viewingCurrentMonth ? "This month" : monthLabel;
+    const from = new Date(`${fromKey}T00:00:00`);
+    const to = new Date(`${toKey}T00:00:00`);
+    const sameMonth = from.getFullYear() === to.getFullYear() && from.getMonth() === to.getMonth();
+    if (sameMonth) return from.toLocaleDateString("en-IN", { month: "short", year: "numeric" });
+    const start = from.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+    const end = to.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+    return `${start} – ${end}`;
+  }, [boardSummary, monthLabel, viewingCurrentMonth]);
   const monthMeetings = useMemo(
     () =>
       meetings.filter(
@@ -232,27 +235,14 @@ export default function MeetingCalendarView({
       ),
     [meetings, monthKey],
   );
-  const fallbackStats = useMemo(
-    () => meetingBoardStats(monthMeetings, monthDateRange),
-    [monthMeetings, monthDateRange],
-  );
-  const useHubSummary = Boolean(boardSummary) && viewingCurrentMonth;
-  const scheduledCount = useHubSummary
-    ? boardSummary!.scheduled
-    : fallbackStats.scheduled;
-  const cancelledCount = useHubSummary
-    ? boardSummary!.cancelled
-    : fallbackStats.cancelled;
-  const pre10SuccessfulCount = useHubSummary
-    ? boardSummary!.pre10Successful
-    : fallbackStats.meetingSuccessfulPre10;
-  const drrSuccessfulCount = useHubSummary
-    ? boardSummary!.drrSuccessful
-    : fallbackStats.meetingSuccessfulDrr;
+  const scheduledCount = boardSummary?.scheduled ?? 0;
+  const cancelledCount = boardSummary?.cancelled ?? 0;
+  const pre10SuccessfulCount = boardSummary?.pre10Successful ?? 0;
+  const drrSuccessfulCount = boardSummary?.drrSuccessful ?? 0;
   const cancelledPct =
     scheduledCount + cancelledCount > 0
       ? Math.round((cancelledCount / (scheduledCount + cancelledCount)) * 1000) / 10
-      : fallbackStats.cancelledPct;
+      : 0;
   const quoteDelayedCount = useMemo(() => monthMeetings.filter((row) => isQuoteDelayed(row)).length, [monthMeetings]);
   const monthQuoteSent = useMemo(
     () => (quoteSentMeetings ?? []).filter((row) => row.date.startsWith(monthKey)).length,
@@ -445,7 +435,7 @@ export default function MeetingCalendarView({
           label="Scheduled"
           value={scheduledCount}
           hint="Upcoming meetings"
-          chip={viewingCurrentMonth ? "This month" : monthLabel}
+          chip={summaryChip}
           chipClass="bg-[#E0ECFF] text-[#1E40AF]"
           iconClass="bg-[#E0ECFF] text-[#1D4ED8]"
           icon={<CalIcon />}
@@ -455,7 +445,7 @@ export default function MeetingCalendarView({
           label="Pre-10 successful"
           value={pre10SuccessfulCount}
           hint="Meeting successful"
-          chip={viewingCurrentMonth ? "This month" : "Pre-10"}
+          chip={summaryChip}
           chipClass="bg-[#E0ECFF] text-[#1E40AF]"
           iconClass="bg-[#E0ECFF] text-[#1D4ED8]"
           icon={<CheckIcon />}
@@ -466,7 +456,7 @@ export default function MeetingCalendarView({
           label="DRR successful"
           value={drrSuccessfulCount}
           hint="DRR meeting successful"
-          chip={viewingCurrentMonth ? "This month" : "DRR"}
+          chip={summaryChip}
           chipClass="bg-[#EEF2FF] text-[#3730A3]"
           iconClass="bg-[#EEF2FF] text-[#4338CA]"
           icon={<CheckIcon />}
