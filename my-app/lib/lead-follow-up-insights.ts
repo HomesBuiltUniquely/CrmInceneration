@@ -262,10 +262,6 @@ export function readMilestoneStageNorm(lead: ApiLead): string {
   return raw.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-function isActiveMilestoneNorm(n: string): boolean {
-  return n === "discovery" || n === "connection";
-}
-
 function isClosureMilestoneNorm(n: string): boolean {
   if (!n) return false;
   if (n === "experience & design" || n === "experience and design") return true;
@@ -276,20 +272,20 @@ function isClosureMilestoneNorm(n: string): boolean {
 }
 
 /**
- * Active = Discovery + Connection. Closure = Experience & Design, Decision, Closed (and typical "Closed …" variants).
- * Unknown / empty milestone counts as Active so follow-ups are not dropped.
+ * Lead Overdue = Discovery, Connection, Fresh Lead.
+ * Opportunity Overdue = Experience & Design, Decision, Closed.
+ * Uses the same journey stage as the leads table, so a quote-sent or
+ * meeting-done row is not listed under Lead Overdue.
  */
 export function matchesFollowUpMilestoneSegment(
   lead: ApiLead,
   segment: FollowUpMilestoneSegment,
 ): boolean {
-  const n = readMilestoneStageNorm(lead);
+  const n = crmLeadTopLevelStage(lead).trim().toLowerCase().replace(/\s+/g, " ");
   if (!n) return segment === "active";
   const closure = isClosureMilestoneNorm(n);
-  const active = isActiveMilestoneNorm(n);
   if (segment === "closure") return closure;
   if (closure) return false;
-  if (active) return true;
   return true;
 }
 
@@ -566,33 +562,21 @@ export function filterLeadsForInsightMode(
     if (mode === "overdue" || mode === "overdueActive" || mode === "overdueClosure") {
       if (isLostSegmentLead(lead)) return false;
       if (!isFollowUpOverdueLocal(fu)) return false;
+      if (
+        mode !== "overdue" &&
+        !matchesFollowUpMilestoneSegment(
+          lead,
+          mode === "overdueActive" ? "active" : "closure",
+        )
+      ) {
+        return false;
+      }
       if (opts.viewerRole === "SALES_EXECUTIVE") return seAssigneeOk(lead, opts, me);
       if (opts.viewerRole === "SALES_MANAGER" && opts.leadView === "team")
-        return (
-          leadAssignedToTeamMember(lead, teamSet) &&
-          (mode === "overdue"
-            ? true
-            : matchesFollowUpMilestoneSegment(
-                lead,
-                mode === "overdueActive" ? "active" : "closure",
-              ))
-        );
+        return leadAssignedToTeamMember(lead, teamSet);
       if (opts.viewerRole === "SALES_MANAGER" && opts.leadView === "my")
-        return (
-          leadAssignedToSelf(lead, me) &&
-          (mode === "overdue"
-            ? true
-            : matchesFollowUpMilestoneSegment(
-                lead,
-                mode === "overdueActive" ? "active" : "closure",
-              ))
-        );
-      return mode === "overdue"
-        ? true
-        : matchesFollowUpMilestoneSegment(
-            lead,
-            mode === "overdueActive" ? "active" : "closure",
-          );
+        return leadAssignedToSelf(lead, me);
+      return true;
     }
 
     return true;

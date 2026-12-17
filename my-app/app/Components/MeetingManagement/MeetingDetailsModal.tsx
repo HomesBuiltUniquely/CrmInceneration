@@ -40,6 +40,13 @@ import {
   type HistoryFilter,
 } from "./MeetingActivityHistory";
 import { focusRing } from "./motion";
+import CrmFullscreenOverlayModal, {
+  type OverlayOriginRect,
+} from "@/app/Components/Shared/CrmFullscreenOverlayModal";
+import NewLeadDetailApiClient from "@/app/Components/CrmLeadDetailsV2/NewLeadDetailApiClient";
+import { useGlobalNotifier } from "@/app/Components/Shared/GlobalNotifier";
+import { flushLeadDetailPendingSaves } from "@/lib/lead-detail-pending-flush";
+import { LEAD_DETAIL_OVERLAY_CLOSE_EVENT } from "@/lib/lead-detail-overlay-close";
 
 const INVISIBLE_SCROLL =
   "[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
@@ -50,6 +57,12 @@ const STATUS_TONE = {
   CANCELLED: "bg-[#FDECEC] text-[#9B1C1C]",
 } as const;
 
+function meetingLeadTypeCode(row: MeetingRecord): string {
+  const code = (row.leadTypeCode ?? "").trim().toLowerCase();
+  if (code) return code;
+  return (row.leadType ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+}
+
 export function MeetingDetailsModal({
   row,
   onClose,
@@ -58,6 +71,30 @@ export function MeetingDetailsModal({
   onClose: () => void;
 }) {
   const open = Boolean(row);
+  const { notifySuccess } = useGlobalNotifier();
+  const [leadDetail, setLeadDetail] = useState<{
+    leadType: string;
+    leadId: string;
+    origin: OverlayOriginRect | null;
+  } | null>(null);
+
+  useEffect(() => {
+    setLeadDetail(null);
+  }, [row?.id]);
+
+  const openLeadDetail = (source: HTMLElement) => {
+    if (!row) return;
+    const leadType = meetingLeadTypeCode(row);
+    const leadId = row.leadId;
+    if (!leadType || leadId == null || !Number.isFinite(leadId)) return;
+    const rect = source.getBoundingClientRect();
+    setLeadDetail({
+      leadType,
+      leadId: String(leadId),
+      origin: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+    });
+  };
+
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <AnimatePresence>
@@ -71,30 +108,76 @@ export function MeetingDetailsModal({
                 exit={{ opacity: 0, transition: { duration: 0.15 } }}
               />
             </Dialog.Overlay>
-            <Dialog.Content asChild>
+            <Dialog.Content
+              asChild
+              onEscapeKeyDown={(event) => {
+                if (leadDetail) event.preventDefault();
+              }}
+              onPointerDownOutside={(event) => {
+                if (leadDetail) event.preventDefault();
+              }}
+              onInteractOutside={(event) => {
+                if (leadDetail) event.preventDefault();
+              }}
+            >
               <motion.div
                 className="fixed inset-0 z-[81] overflow-y-auto"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0, transition: { duration: 0.15 } }}
                 onMouseDown={(event) => {
+                  if (leadDetail) return;
                   if (event.target === event.currentTarget) onClose();
                 }}
               >
               <div
                 className="flex min-h-full items-start justify-center p-4 sm:items-center"
                 onMouseDown={(event) => {
+                  if (leadDetail) return;
                   if (event.target === event.currentTarget) onClose();
                 }}
               >
               <div className="relative w-[min(980px,calc(100vw-32px))] overflow-hidden rounded-[20px] bg-white font-[family-name:var(--font-manrope)] text-[#14171F] shadow-[0_24px_60px_rgba(20,23,31,0.16)]">
                 <div className="p-5">
                   <Dialog.Description className="sr-only">Meeting details for {row.customer}</Dialog.Description>
-                  <Header row={row} onClose={onClose} />
+                  <Header
+                    row={row}
+                    onClose={onClose}
+                    onOpenLead={openLeadDetail}
+                  />
                   <DetailsBody row={row} />
                 </div>
               </div>
               </div>
+              <CrmFullscreenOverlayModal
+                open={Boolean(leadDetail)}
+                onClose={() => setLeadDetail(null)}
+                onBeforeClose={async () => {
+                  const labels = await flushLeadDetailPendingSaves();
+                  if (labels.length > 0) {
+                    notifySuccess(
+                      `Auto-saved fields you forgot to save: ${labels.join(", ")}`,
+                      5500,
+                    );
+                  }
+                }}
+                title="Lead details"
+                hideHeader
+                closeOnBackdrop
+                closeEventName={LEAD_DETAIL_OVERLAY_CLOSE_EVENT}
+                originRect={leadDetail?.origin}
+                zOverlay={120}
+                zPanel={125}
+              >
+                {leadDetail ? (
+                  <NewLeadDetailApiClient
+                    key={`${leadDetail.leadType}-${leadDetail.leadId}`}
+                    leadType={leadDetail.leadType}
+                    leadId={leadDetail.leadId}
+                    isPopupMode
+                  />
+                ) : null}
+              </CrmFullscreenOverlayModal>
               </motion.div>
             </Dialog.Content>
           </Dialog.Portal>
@@ -104,7 +187,18 @@ export function MeetingDetailsModal({
   );
 }
 
-function Header({ row, onClose }: { row: MeetingRecord; onClose: () => void }) {
+function Header({
+  row,
+  onClose,
+  onOpenLead,
+}: {
+  row: MeetingRecord;
+  onClose: () => void;
+  onOpenLead: (source: HTMLElement) => void;
+}) {
+  const leadType = meetingLeadTypeCode(row);
+  const canOpenLead = Boolean(leadType) && row.leadId != null && Number.isFinite(row.leadId);
+  const customerName = row.customer || "—";
   const status = row.meetingStatus ?? "SCHEDULED";
   const statusLabel = status === "RESCHEDULED" ? "Rescheduled" : status === "CANCELLED" ? "Cancelled" : "Scheduled";
   return (
@@ -114,7 +208,27 @@ function Header({ row, onClose }: { row: MeetingRecord; onClose: () => void }) {
       </span>
       <div className="min-w-0 flex-1">
         <Dialog.Title className="text-[12px] font-semibold text-[#5F6675]">Meeting details</Dialog.Title>
-        <p className="truncate text-[22px] font-bold leading-tight text-[#14171F]">{row.customer || "—"}</p>
+        {canOpenLead ? (
+          <button
+            type="button"
+            title="Open lead details"
+            onClick={(event) => onOpenLead(event.currentTarget)}
+            className="group/name -mx-2 inline-flex max-w-full items-center gap-2 rounded-xl px-2 py-1 text-left transition-all duration-300 ease-out hover:-translate-y-0.5 hover:bg-[#F3F7FF] hover:shadow-[0_10px_22px_rgba(37,99,235,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#BFDBFE] active:translate-y-0 active:scale-[0.985]"
+          >
+            <span className="relative min-w-0 truncate text-[22px] font-bold leading-tight text-[#14171F] transition-colors duration-300 group-hover/name:text-[#1D4ED8]">
+              {customerName}
+              <span className="absolute -bottom-0.5 left-0 h-[2px] w-full origin-left scale-x-0 rounded-full bg-gradient-to-r from-[#60A5FA] to-[#2563EB] transition-transform duration-300 ease-out group-hover/name:scale-x-100" />
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white px-2 py-1 text-[10px] font-bold tracking-wide text-[#64748B] ring-1 ring-[#E2E8F0] transition-all duration-300 group-hover/name:bg-[#DBEAFE] group-hover/name:text-[#1D4ED8] group-hover/name:ring-[#BFDBFE] group-hover/name:translate-x-0.5">
+              Lead
+              <svg viewBox="0 0 16 16" className="h-3 w-3 transition-transform duration-300 group-hover/name:translate-x-0.5" fill="none" aria-hidden>
+                <path d="M4 8h8M9 5l3 3-3 3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
+          </button>
+        ) : (
+          <p className="truncate text-[22px] font-bold leading-tight text-[#14171F]">{customerName}</p>
+        )}
         <div className="mt-1.5 flex flex-wrap items-center gap-2">
           <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide ${STATUS_TONE[status]}`}>
             {statusLabel.toUpperCase()}

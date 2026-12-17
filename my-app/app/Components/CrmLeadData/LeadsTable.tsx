@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { leads } from "@/lib/data";
 import { getStoredLeadStatus, LEAD_STATUS_EVENT } from "@/lib/lead-status";
 import type { LeadRowModel } from "@/lib/leads-filter";
+import { hubNumericLeadIdFromRow } from "@/lib/recovery-pool-rows";
 
 import type { CrmWorkspace } from "@/lib/crm-workspace";
 import { LEADS_PAGE_CONTAINER_CLASS } from "./leads-page-layout";
@@ -131,9 +132,15 @@ type LeadRowActionProps = {
   onAssign?: (row: LeadRowModel) => void;
   leadsWorkspace?: CrmWorkspace;
   onOpenLead?: (row: LeadRowModel, sourceEl?: HTMLElement | null) => void;
+  recoveryModeActive?: boolean;
 };
 
-function getLeadsTableGridClass(showActions: boolean): string {
+function getLeadsTableGridClass(showActions: boolean, recoveryMode = false): string {
+  if (recoveryMode) {
+    return showActions
+      ? "grid w-full grid-cols-[28px_minmax(0,0.85fr)_minmax(0,1.6fr)_minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(0,0.95fr)_118px] items-start gap-x-2"
+      : "grid w-full grid-cols-[28px_minmax(0,0.85fr)_minmax(0,1.75fr)_minmax(0,0.95fr)_minmax(0,1.15fr)_minmax(0,1fr)] items-start gap-x-2";
+  }
   return showActions
     ? "grid w-full grid-cols-[28px_minmax(0,0.72fr)_minmax(0,1.44fr)_minmax(0,0.78fr)_minmax(0,0.95fr)_minmax(0,0.62fr)_minmax(0,0.67fr)_minmax(0,0.77fr)_118px] items-start gap-x-2"
     : "grid w-full grid-cols-[28px_minmax(0,0.72fr)_minmax(0,1.55fr)_minmax(0,0.82fr)_minmax(0,1fr)_minmax(0,0.68fr)_minmax(0,0.72fr)_minmax(0,0.82fr)] items-start gap-x-2";
@@ -180,6 +187,7 @@ function LeadRowAction({
   onDelete,
   onAssign,
   onOpenLead,
+  recoveryModeActive = false,
 }: LeadRowActionProps) {
   const critical = row.journey.status?.tone === "critical";
   const lostPath = Boolean(row.lostPathHighlight || row.lostQuoteHighlight);
@@ -279,36 +287,44 @@ function LeadRowAction({
       </div>
 
       <div className="flex min-h-[56px] min-w-0 items-center self-center">
-        <div className="truncate text-[11px] font-semibold text-[var(--crm-text-secondary)]">{row.owner.name}</div>
-      </div>
-
-      <div className="min-h-[56px] min-w-0 self-center pt-0.5">
-        <div className={`truncate text-[11px] font-semibold ${row.engagement.tone === "late" ? "text-[var(--crm-danger-text)]" : "text-[var(--crm-text-muted)]"}`}>
-          {row.engagement.time}
-        </div>
-        <div className="mt-0.5 truncate text-[10px] font-semibold text-[var(--crm-text-muted)]">
-          {row.engagement.action}
+        <div className="truncate text-[11px] font-semibold text-[var(--crm-text-secondary)]">
+          {recoveryModeActive
+            ? (row.recoveryLastAssignee?.trim() || "—")
+            : row.owner.name}
         </div>
       </div>
 
-      {(() => {
-        const due = formatDueDateCompact(row.dueDate);
-        return (
-          <div
-            className="min-h-[56px] min-w-0 self-center py-0.5"
-            title={formatDueDateSingleLine(row.dueDate)}
-          >
-            <div className={`truncate text-[11px] font-semibold leading-none ${dueDateToneClass(row.dueDate.tone)}`}>
-              {due.headline}
-            </div>
-            {due.subline ? (
-              <div className="mt-0.5 truncate text-[10px] font-medium text-[var(--crm-text-muted)]">
-                {due.subline}
-              </div>
-            ) : null}
+      {!recoveryModeActive ? (
+        <div className="min-h-[56px] min-w-0 self-center pt-0.5">
+          <div className={`truncate text-[11px] font-semibold ${row.engagement.tone === "late" ? "text-[var(--crm-danger-text)]" : "text-[var(--crm-text-muted)]"}`}>
+            {row.engagement.time}
           </div>
-        );
-      })()}
+          <div className="mt-0.5 truncate text-[10px] font-semibold text-[var(--crm-text-muted)]">
+            {row.engagement.action}
+          </div>
+        </div>
+      ) : null}
+
+      {!recoveryModeActive ? (
+        (() => {
+          const due = formatDueDateCompact(row.dueDate);
+          return (
+            <div
+              className="min-h-[56px] min-w-0 self-center py-0.5"
+              title={formatDueDateSingleLine(row.dueDate)}
+            >
+              <div className={`truncate text-[11px] font-semibold leading-none ${dueDateToneClass(row.dueDate.tone)}`}>
+                {due.headline}
+              </div>
+              {due.subline ? (
+                <div className="mt-0.5 truncate text-[10px] font-medium text-[var(--crm-text-muted)]">
+                  {due.subline}
+                </div>
+              ) : null}
+            </div>
+          );
+        })()
+      ) : null}
 
       {showActions ? (
         <div className="flex min-h-[56px] w-full shrink-0 flex-col justify-center gap-1 self-center">
@@ -438,6 +454,9 @@ type LeadsTableProps = {
   leadsWorkspace?: CrmWorkspace;
   /** When set, empty state explains that search is filtering the list. */
   searchQuery?: string;
+  /** Recovery pool load failure — show in table instead of generic empty text. */
+  emptyStateError?: string | null;
+  recoveryModeActive?: boolean;
   /**
    * Hub numeric row id (string) resolved by LeadsDataSection from the notification
    * leadIdentifier. When present the table scrolls to that row and highlights it for 3 s.
@@ -463,6 +482,8 @@ export default function LeadsTable({
   onAssignRow,
   leadsWorkspace: _leadsWorkspace = "sales",
   searchQuery = "",
+  emptyStateError = null,
+  recoveryModeActive = false,
   highlightRowId = "",
   onHighlightConsumed,
 }: LeadsTableProps) {
@@ -551,7 +572,7 @@ export default function LeadsTable({
   const showPagination = onPageChange && onPageSizeChange;
   const showActions = Boolean(onAssignRow || onDeleteRow);
   const showSelection = showActions && Boolean(onSelectedRowIdsChange);
-  const gridClass = getLeadsTableGridClass(showActions);
+  const gridClass = getLeadsTableGridClass(showActions, recoveryModeActive);
   const selectAllTargets =
     selectAllRowIds && selectAllRowIds.length > 0
       ? selectAllRowIds
@@ -590,9 +611,9 @@ export default function LeadsTable({
           <div>LEAD NAME</div>
           <div>STATUS</div>
           <div>JOURNEY TRACK</div>
-          <div>OWNER</div>
-          <div>ENGAGEMENT</div>
-          <div>DUE DATE</div>
+          <div>{recoveryModeActive ? "LAST ASSIGNEE" : "OWNER"}</div>
+          {!recoveryModeActive ? <div>ENGAGEMENT</div> : null}
+          {!recoveryModeActive ? <div>DUE DATE</div> : null}
           {showActions ? <div className="text-center leading-tight">ACTIONS</div> : null}
         </div>
         {loading ? (
@@ -601,7 +622,11 @@ export default function LeadsTable({
           </div>
         ) : rows.length === 0 ? (
           <div className="border-t border-[var(--crm-border)] px-6 py-10 text-center text-[12px] text-[var(--crm-text-muted)]">
-            {searchQuery.trim() ? (
+            {emptyStateError ? (
+              <span className="text-[var(--crm-danger-text)]">
+                Couldn&apos;t load recovery pool. {emptyStateError}
+              </span>
+            ) : searchQuery.trim() ? (
               <>
                 No leads match{" "}
                 <span className="font-semibold text-[var(--crm-text-primary)]">
@@ -609,6 +634,8 @@ export default function LeadsTable({
                 </span>
                 . Clear search to see all leads.
               </>
+            ) : recoveryModeActive ? (
+              "No unassigned leads in the pool."
             ) : (
               "No leads found."
             )}
@@ -640,11 +667,12 @@ export default function LeadsTable({
                 gridClass={gridClass}
                 onDelete={onDeleteRow}
                 onAssign={onAssignRow}
+                recoveryModeActive={recoveryModeActive}
                 onOpenLead={(row, sourceEl) => {
                   const r = sourceEl?.getBoundingClientRect();
                   setOpenLead({
                     leadType: row.leadType,
-                    leadId: row.id,
+                    leadId: recoveryModeActive ? hubNumericLeadIdFromRow(row) : row.id,
                     origin: r
                       ? { top: r.top, left: r.left, width: r.width, height: r.height }
                       : null,

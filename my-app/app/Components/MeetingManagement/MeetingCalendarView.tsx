@@ -6,10 +6,11 @@ import { cn } from "@/lib/cn";
 import {
   formatMeetingValue,
   isQuoteDelayed,
-  meetingBoardStats,
+  meetingSuccessfulDateKey,
   MEETING_TYPES,
   type MeetingRecord,
 } from "@/lib/meeting-management-data";
+import type { MeetingBoardSummary } from "@/lib/meeting-management-api";
 import { KpiCard } from "./KpiCard";
 import { HourWeekGrid } from "./slot/HourWeekGrid";
 import { MeetingDetailsPopover } from "./slot/MeetingDetailsPopover";
@@ -177,7 +178,9 @@ export default function MeetingCalendarView({
   onShowQuoteSent,
   onShowQuoteDelayed,
   onShowMeetingSuccessful,
+  onShowDrrMeetingSuccessful,
   meetings,
+  boardSummary = null,
   quoteSentMeetings = [],
   loading,
   loadError,
@@ -188,7 +191,9 @@ export default function MeetingCalendarView({
   onShowQuoteSent: () => void;
   onShowQuoteDelayed: () => void;
   onShowMeetingSuccessful: () => void;
+  onShowDrrMeetingSuccessful: () => void;
   meetings: MeetingRecord[];
+  boardSummary?: MeetingBoardSummary | null;
   quoteSentMeetings?: MeetingRecord[];
   loading?: boolean;
   loadError?: string;
@@ -209,11 +214,35 @@ export default function MeetingCalendarView({
   const viewingCurrentMonth = anchor.getFullYear() === today.getFullYear() && anchor.getMonth() === today.getMonth();
   const monthLabel = anchor.toLocaleDateString("en-IN", { month: "short", year: "numeric" });
   const monthTitle = anchor.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+  const summaryChip = useMemo(() => {
+    const fromKey = boardSummary?.from;
+    const toKey = boardSummary?.to;
+    if (!fromKey || !toKey) return viewingCurrentMonth ? "This month" : monthLabel;
+    const from = new Date(`${fromKey}T00:00:00`);
+    const to = new Date(`${toKey}T00:00:00`);
+    const sameMonth = from.getFullYear() === to.getFullYear() && from.getMonth() === to.getMonth();
+    if (sameMonth) return from.toLocaleDateString("en-IN", { month: "short", year: "numeric" });
+    const start = from.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+    const end = to.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+    return `${start} – ${end}`;
+  }, [boardSummary, monthLabel, viewingCurrentMonth]);
   const monthMeetings = useMemo(
-    () => meetings.filter((row) => row.date.startsWith(monthKey)),
+    () =>
+      meetings.filter(
+        (row) =>
+          row.date.startsWith(monthKey) ||
+          meetingSuccessfulDateKey(row).startsWith(monthKey),
+      ),
     [meetings, monthKey],
   );
-  const stats = useMemo(() => meetingBoardStats(monthMeetings), [monthMeetings]);
+  const scheduledCount = boardSummary?.scheduled ?? 0;
+  const cancelledCount = boardSummary?.cancelled ?? 0;
+  const pre10SuccessfulCount = boardSummary?.pre10Successful ?? 0;
+  const drrSuccessfulCount = boardSummary?.drrSuccessful ?? 0;
+  const cancelledPct =
+    scheduledCount + cancelledCount > 0
+      ? Math.round((cancelledCount / (scheduledCount + cancelledCount)) * 1000) / 10
+      : 0;
   const quoteDelayedCount = useMemo(() => monthMeetings.filter((row) => isQuoteDelayed(row)).length, [monthMeetings]);
   const monthQuoteSent = useMemo(
     () => (quoteSentMeetings ?? []).filter((row) => row.date.startsWith(monthKey)).length,
@@ -397,12 +426,74 @@ export default function MeetingCalendarView({
         </div>
       </motion.header>
 
-      <section className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-2" aria-label="Meeting totals">
-        <KpiCard ready={!loading} label="Scheduled" value={stats.scheduled} hint="Upcoming meetings" chip={`${numberFormat.format(stats.today)} today`} chipClass="bg-[#E0ECFF] text-[#1E40AF]" iconClass="bg-[#E0ECFF] text-[#1D4ED8]" icon={<CalIcon />} />
-        <KpiCard ready={!loading} label="Meeting successful" value={stats.meetingSuccessful} hint="Successful meetings" chip="Yes" chipClass="bg-[#E0ECFF] text-[#1E40AF]" iconClass="bg-[#E0ECFF] text-[#1D4ED8]" icon={<CheckIcon />} onClick={onShowMeetingSuccessful} />
-        <KpiCard ready={!loading} label="Cancelled" value={stats.cancelled} hint="Cancelled meetings" chip={`${stats.cancelledPct}%`} chipClass="bg-[#FEF3C7] text-[#92400E]" iconClass="bg-[#FEF3F2] text-[#B42318]" icon={<XIcon />} />
-        <KpiCard ready={!loading} label="Quotes sent" value={monthQuoteSent} hint="Sales Admin leads" chip="Won + lost" chipClass="bg-[#F0FDF4] text-[#15803D]" iconClass="bg-[#F0FDF4] text-[#15803D]" icon={<DocIcon />} onClick={onShowQuoteSent} />
-        <KpiCard ready={!loading} label="Quote delayed" value={quoteDelayedCount} hint="After meeting successful" chip="Over 4 hours" chipClass="bg-[#FEF3F2] text-[#B42318]" iconClass="bg-[#FEF3F2] text-[#B42318]" icon={<DelayIcon />} onClick={onShowQuoteDelayed} />
+      <section
+        className="mt-3 grid grid-cols-2 items-stretch gap-2 sm:grid-cols-3 xl:grid-cols-6"
+        aria-label="Meeting totals"
+      >
+        <KpiCard
+          ready={!loading}
+          label="Scheduled"
+          value={scheduledCount}
+          hint="Upcoming meetings"
+          chip={summaryChip}
+          chipClass="bg-[#E0ECFF] text-[#1E40AF]"
+          iconClass="bg-[#E0ECFF] text-[#1D4ED8]"
+          icon={<CalIcon />}
+        />
+        <KpiCard
+          ready={!loading}
+          label="Pre-10 successful"
+          value={pre10SuccessfulCount}
+          hint="Meeting successful"
+          chip={summaryChip}
+          chipClass="bg-[#E0ECFF] text-[#1E40AF]"
+          iconClass="bg-[#E0ECFF] text-[#1D4ED8]"
+          icon={<CheckIcon />}
+          onClick={onShowMeetingSuccessful}
+        />
+        <KpiCard
+          ready={!loading}
+          label="DRR successful"
+          value={drrSuccessfulCount}
+          hint="DRR meeting successful"
+          chip={summaryChip}
+          chipClass="bg-[#EEF2FF] text-[#3730A3]"
+          iconClass="bg-[#EEF2FF] text-[#4338CA]"
+          icon={<CheckIcon />}
+          onClick={onShowDrrMeetingSuccessful}
+        />
+        <KpiCard
+          ready={!loading}
+          label="Cancelled"
+          value={cancelledCount}
+          hint="Cancelled meetings"
+          chip={`${cancelledPct}%`}
+          chipClass="bg-[#FEF3C7] text-[#92400E]"
+          iconClass="bg-[#FEF3F2] text-[#B42318]"
+          icon={<XIcon />}
+        />
+        <KpiCard
+          ready={!loading}
+          label="Quotes sent"
+          value={monthQuoteSent}
+          hint="Sales Admin leads"
+          chip="Won + lost"
+          chipClass="bg-[#F0FDF4] text-[#15803D]"
+          iconClass="bg-[#F0FDF4] text-[#15803D]"
+          icon={<DocIcon />}
+          onClick={onShowQuoteSent}
+        />
+        <KpiCard
+          ready={!loading}
+          label="Quote delayed"
+          value={quoteDelayedCount}
+          hint="After meeting successful"
+          chip="Over 4 hours"
+          chipClass="bg-[#FEF3F2] text-[#B42318]"
+          iconClass="bg-[#FEF3F2] text-[#B42318]"
+          icon={<DelayIcon />}
+          onClick={onShowQuoteDelayed}
+        />
       </section>
 
       {loading ? <p className="mt-3 text-[13px] font-semibold text-[#5B6778]">Loading meetings…</p> : null}

@@ -2,7 +2,10 @@
 import { BASE_URL } from "@/lib/base-url";
 import { normalizeRole } from "@/lib/auth/api";
 import { upstreamAuthHeaders } from "@/lib/crm-proxy-auth";
-import { recordsFromMeetingsBoard } from "@/lib/meeting-management-api";
+import {
+  normalizeMeetingBoardSummary,
+  recordsFromMeetingsBoard,
+} from "@/lib/meeting-management-api";
 
 export const maxDuration = 30;
 
@@ -41,7 +44,7 @@ export async function GET(req: NextRequest) {
     if (role) url.searchParams.set("role", role);
     if (username) url.searchParams.set("username", username);
     url.searchParams.set("scope", scopeForRole(role));
-    for (const key of ["from", "to", "page", "pageSize"] as const) {
+    for (const key of ["from", "to", "page", "pageSize", "search"] as const) {
       const value = (req.nextUrl.searchParams.get(key) ?? "").trim();
       if (value) url.searchParams.set(key, value);
     }
@@ -101,7 +104,10 @@ export async function GET(req: NextRequest) {
     const total = readCount(nested.total ?? body.total) ?? mapped.total;
     const page = readCount(nested.page ?? body.page) ?? mapped.page;
     const pageSize = readCount(nested.pageSize ?? body.pageSize) ?? mapped.pageSize;
-    return NextResponse.json({ ...mapped, total, page, pageSize });
+    const summary = normalizeMeetingBoardSummary(
+      nested.summary ?? body.summary,
+    );
+    return NextResponse.json({ ...mapped, total, page, pageSize, summary });
   } catch (error) {
     const detail = error instanceof Error ? error.message : "";
     console.error("[meetings/board]", BASE_URL, detail || "Could not load meetings.");

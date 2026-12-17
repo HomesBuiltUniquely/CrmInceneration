@@ -112,7 +112,7 @@ export default function BookingTokenDateFilterPanel({ value, onChange }: Props) 
           className="absolute right-0 z-50 mt-2 w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-[var(--bt-border)] bg-white shadow-xl"
         >
           <div className="border-b border-[var(--bt-border)] bg-slate-50/80 px-4 py-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[11px] font-bold uppercase tracking-wide text-[var(--bt-muted)]">
                   Date range
@@ -121,10 +121,15 @@ export default function BookingTokenDateFilterPanel({ value, onChange }: Props) 
                   Preset or custom window
                 </p>
               </div>
-              <BookingTokenDateModeToggle
-                value={draft.dateMode}
-                onChange={setDateMode}
-              />
+              <div className="shrink-0 text-right">
+                <p className="mb-1 text-[9px] font-bold uppercase tracking-wide text-[var(--bt-muted)]">
+                  Date basis
+                </p>
+                <BookingTokenDateModeToggle
+                  value={draft.dateMode}
+                  onChange={setDateMode}
+                />
+              </div>
             </div>
           </div>
 

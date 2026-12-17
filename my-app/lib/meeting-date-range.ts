@@ -89,12 +89,24 @@ export function meetingFallsInRange(dateIso: string, range: DateRange): boolean 
   return day >= range.from.getTime() && day <= range.to.getTime();
 }
 
-/** Date keys for the meetings board API. Empty preset defaults to this month. */
+/** Calendar day in India, so "this month" matches Hub's IST window. */
+export function istCalendarToday(now: Date = new Date()): Date {
+  const key = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  const [year, month, day] = key.split("-").map(Number);
+  return new Date(year, (month || 1) - 1, day || 1);
+}
+
+/** Date keys for the meetings board API. Empty preset defaults to this IST month. */
 export function resolveMeetingBoardDateKeys(
   preset: string,
   dateFrom = "",
   dateTo = "",
-  today: Date = new Date(),
+  today: Date = istCalendarToday(),
 ): { from?: string; to?: string } | null {
   if (preset === "all") return null;
   const effective = preset || "this-month";

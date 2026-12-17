@@ -40,9 +40,10 @@ export default function BookingTokenClient() {
   const fromBookingDone = searchParams.get("from") === "booking-done";
   const highlightId = searchParams.get("highlight") ?? "";
   const [tab, setTab] = useState<BookingTokenTab>("all");
-  const [dateFilter, setDateFilter] = useState<BookingDateFilterState>(
-    DEFAULT_BOOKING_DATE_FILTER,
-  );
+  const [dateFilter, setDateFilter] = useState<BookingDateFilterState>({
+    ...DEFAULT_BOOKING_DATE_FILTER,
+    dateMode: "all",
+  });
   const [dealFilters, setDealFilters] = useState<BookingDealFilterState>(
     DEFAULT_BOOKING_DEAL_FILTERS,
   );

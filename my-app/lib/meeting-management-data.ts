@@ -1,4 +1,10 @@
-import { isMeetingSuccessfulProgress, type MeetingKind } from "@/lib/meeting-progress";
+import {
+  isMeetingSuccessfulProgress,
+  isSuccessfulDrrMeeting,
+  isSuccessfulMeetingRow,
+  isSuccessfulPre10Meeting,
+  type MeetingKind,
+} from "@/lib/meeting-progress";
 
 export type { MeetingKind };
 
@@ -808,12 +814,11 @@ export function collapseMeetingsByGroupKey(rows: MeetingRecord[]): MeetingRecord
   return collapsed;
 }
 
-/** 0 today, 1 tomorrow, 2 later days, 3 past days. */
+/** 0 today, 1 tomorrow, 2 rest of selected window (past + later) in calendar order. */
 function meetingDateBucket(row: MeetingRecord): number {
   if (row.dayOffset === 0) return 0;
   if (row.dayOffset === 1) return 1;
-  if (row.dayOffset > 1) return 2;
-  return 3;
+  return 2;
 }
 
 /**
@@ -821,8 +826,8 @@ function meetingDateBucket(row: MeetingRecord): number {
  * 1. The meeting booked most recently
  * 2. Today
  * 3. Tomorrow
- * 4. Day after tomorrow, then each later date
- * Past meetings follow, nearest day first.
+ * 4. Remaining dates in the window ascending (past Dec 1… then later Dec 19…)
+ *    so current-month history is not buried under far-future rows.
  */
 export function sortMeetingsForList(rows: MeetingRecord[]): MeetingRecord[] {
   let latest: MeetingRecord | null = null;
@@ -850,9 +855,6 @@ export function sortMeetingsForList(rows: MeetingRecord[]): MeetingRecord[] {
     if (pinA !== pinB) return pinA - pinB;
     const bucket = meetingDateBucket(a) - meetingDateBucket(b);
     if (bucket !== 0) return bucket;
-    if (a.dayOffset < 0 && b.dayOffset < 0) {
-      return b.date.localeCompare(a.date) || b.startMin - a.startMin;
-    }
     return a.date.localeCompare(b.date) || a.startMin - b.startMin;
   });
 }
@@ -878,7 +880,54 @@ export function isQuoteDelayed(row: MeetingRecord): boolean {
   return row.quoteDelayed === true;
 }
 
-export function meetingBoardStats(rows: MeetingRecord[]) {
+/** Calendar day for success events — prefer `meetingSuccessfulAt`, else appointment day. */
+export function meetingSuccessfulDateKey(row: MeetingRecord): string {
+  const raw = (row.meetingSuccessfulAt ?? "").trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  if (raw) {
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      // India calendar day (board dates are IST wall dates).
+      const india = parsed.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+      if (/^\d{4}-\d{2}-\d{2}$/.test(india)) return india;
+    }
+  }
+  return row.date;
+}
+
+function dateKeyInRange(
+  dateKey: string,
+  range?: { from?: string; to?: string } | null,
+): boolean {
+  if (!range?.from && !range?.to) return true;
+  if (!dateKey) return false;
+  if (range.from && dateKey < range.from) return false;
+  if (range.to && dateKey > range.to) return false;
+  return true;
+}
+
+/** Successful in the selected window if appointment day OR success-event day hits the range. */
+export function meetingSuccessfulInDateRange(
+  row: MeetingRecord,
+  dateRange?: { from?: string; to?: string } | null,
+): boolean {
+  if (!isSuccessfulMeetingRow(row)) return false;
+  if (!dateRange?.from && !dateRange?.to) return true;
+  return (
+    dateKeyInRange(row.date, dateRange) ||
+    dateKeyInRange(meetingSuccessfulDateKey(row), dateRange)
+  );
+}
+
+/**
+ * Board KPI strip stats.
+ * Successful Pre-10 / DRR counts use the selected month/range (appointment OR success day),
+ * never a today-only subset.
+ */
+export function meetingBoardStats(
+  rows: MeetingRecord[],
+  dateRange?: { from?: string; to?: string } | null,
+) {
   const now = new Date();
   const monthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const total = rows.length;
@@ -899,9 +948,18 @@ export function meetingBoardStats(rows: MeetingRecord[]) {
     const endedAt = meetingSlotEndMs(row);
     return endedAt != null && endedAt <= now.getTime();
   }).length;
-  const meetingSuccessful = rows.filter(
-    (row) => row.meetingSuccessful === true || isMeetingSuccessfulProgress(row.progress),
+
+  const successfulInWindow = rows.filter((row) =>
+    meetingSuccessfulInDateRange(row, dateRange),
+  );
+  const meetingSuccessfulPre10 = successfulInWindow.filter((row) =>
+    isSuccessfulPre10Meeting(row),
   ).length;
+  const meetingSuccessfulDrr = successfulInWindow.filter((row) =>
+    isSuccessfulDrrMeeting(row),
+  ).length;
+  const meetingSuccessful = successfulInWindow.length;
+
   const stillScheduled = rows.filter((row) => row.needsOutcome).length;
   const pct = (count: number) => (total > 0 ? Math.round((count / total) * 1000) / 10 : 0);
   return {
@@ -916,6 +974,8 @@ export function meetingBoardStats(rows: MeetingRecord[]) {
     quoteSent: quoted,
     meetingsDone,
     meetingSuccessful,
+    meetingSuccessfulPre10,
+    meetingSuccessfulDrr,
     stillScheduled,
   };
 }
