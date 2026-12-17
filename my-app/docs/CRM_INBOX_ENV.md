@@ -6,7 +6,12 @@ Set on the Next.js app (e.g. `.env.local`):
 BASE_URL=http://localhost:8081
 NEXT_PUBLIC_CRM_INBOX_V2=1
 CRM_INBOX_V2=1
-NOTIFY_API_URL=http://localhost:8080
+
+# WebSocket to NotifyProject (bell live updates). Required when CRM inbox v2 is on.
+NEXT_PUBLIC_NOTIFY_WS_URL=ws://localhost:8080
+
+# Legacy bell only (six list proxies) — not needed when CRM_INBOX_V2=1
+# NOTIFY_API_URL=http://localhost:8080
 ```
 
 Set on Project-ERP:
