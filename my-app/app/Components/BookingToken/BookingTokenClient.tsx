@@ -61,6 +61,19 @@ export default function BookingTokenClient() {
     setAllowed(true);
   }, [router]);
 
+  useEffect(() => {
+    const highlight = searchParams.get("highlight")?.trim();
+    const openPanel = searchParams.get("openPanel") === "1";
+    const q = searchParams.get("q")?.trim();
+    if (!highlight && !openPanel && !q) return;
+    setDateFilter({
+      preset: "all",
+      customFrom: "",
+      customTo: "",
+      dateMode: "all",
+    });
+  }, [searchParams]);
+
   /**
    * Keep “This month” on the live calendar month.
    * If the page stays open past month-end, roll default (and active currentMonth) forward.

@@ -79,6 +79,8 @@ export function mapInboxRowToNotificationItem(row: CrmInboxRow): NotificationIte
   const id = String(row.id);
   const leadIdentifier = (row.lead_identifier ?? "").trim() || undefined;
   const read = row.read_at != null && row.read_at !== "";
+  const payload =
+    row.payload && typeof row.payload === "object" ? { ...row.payload } : undefined;
   return {
     id,
     title: buildTitle(row),
@@ -87,6 +89,11 @@ export function mapInboxRowToNotificationItem(row: CrmInboxRow): NotificationIte
     read,
     tag: tagFromRow(row),
     ...(leadIdentifier ? { leadIdentifier } : {}),
+    inbox: {
+      notificationType: row.notification_type,
+      notificationAction: row.notification_action,
+      ...(payload ? { payload } : {}),
+    },
   };
 }
 

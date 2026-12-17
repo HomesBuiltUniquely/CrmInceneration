@@ -1,13 +1,14 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CRM_ROLE_STORAGE_KEY,
   CRM_USER_NAME_STORAGE_KEY,
 } from "@/lib/auth/api";
 import { readStoredCrmToken } from "@/lib/crm-client-auth";
-import { asCrmLeadType } from "@/lib/leads-filter";
+import { notificationMatchesTab } from "@/lib/crm-notification-categories";
+import { resolveNotificationNavigation } from "@/lib/crm-notification-navigation";
 import { loadNotifications } from "@/lib/notification-service";
 import { useCrmNotifications } from "@/app/Components/CrmNotificationProvider";
 import { isCrmInboxV2Client } from "@/lib/crm-inbox-v2";
@@ -247,56 +248,22 @@ export default function AppTopBar({
     });
   };
 
+  const navigateInFlightRef = useRef(false);
+
   const handleNotificationNavigate = async (item: NotificationItem) => {
-    const { leadIdentifier } = item;
-    if (!leadIdentifier) return;
-
+    if (navigateInFlightRef.current) return;
+    navigateInFlightRef.current = true;
     try {
-      const qs = new URLSearchParams();
-      qs.set("mergeAll", "1");
-      qs.set("search", leadIdentifier.trim());
-      qs.set("page", "0");
-      qs.set("size", "50");
-
-      const res = await fetch(`/api/crm/leads?${qs.toString()}`, {
-        cache: "no-store",
-        credentials: "include",
-      });
-      if (!res.ok) return;
-
-      const payload = await res.json().catch(() => ({} as any));
-      const rows = Array.isArray(payload.content)
-        ? payload.content
-        : Array.isArray(payload)
-          ? payload
-          : [];
-      const needle = leadIdentifier.trim().toUpperCase();
-
-      const found = rows.find((lead: Record<string, any>) => {
-        const li = String(
-          lead.leadIdentifier ?? lead.lead_identifier ?? lead.leadId ?? lead.uniqueId ?? "",
-        )
-          .trim()
-          .toUpperCase();
-        return li && li === needle;
-      });
-
-      if (!found) return;
-
-      let numericLeadId = "";
-      if (found.id !== undefined && found.id !== null) numericLeadId = String(found.id);
-      else if (found.leadId !== undefined && found.leadId !== null) numericLeadId = String(found.leadId);
-      else if ((found as any).hubLeadId !== undefined && (found as any).hubLeadId !== null) {
-        numericLeadId = String((found as any).hubLeadId);
+      const path = await resolveNotificationNavigation(item);
+      if (path) {
+        router.push(path);
+        return;
       }
-
-      if (!numericLeadId) return;
-
-      const rawLeadType = String(found.leadType ?? found.type ?? "").trim() || undefined;
-      const leadType = asCrmLeadType(rawLeadType, "formlead");
-      router.push(`/Leads/${leadType}/${numericLeadId}`);
+      window.alert("Could not open this notification. The lead or record may no longer be available.");
     } catch {
-      /* ignore */
+      window.alert("Could not open this notification. Please try again.");
+    } finally {
+      navigateInFlightRef.current = false;
     }
   };
 
@@ -306,13 +273,7 @@ export default function AppTopBar({
         void crmInbox.markAllRead();
         return;
       }
-      const toMark = notifications.filter((n) => {
-        const tag = (n.tag || "").toLowerCase();
-        if (tabType === "meetings") return tag !== "booking" && tag !== "lead";
-        if (tabType === "bookings") return tag === "booking";
-        if (tabType === "leads") return tag === "lead";
-        return false;
-      });
+      const toMark = notifications.filter((n) => notificationMatchesTab(n, tabType));
       void Promise.all(toMark.map((n) => crmInbox.markRead(n.id)));
       return;
     }
@@ -340,12 +301,7 @@ export default function AppTopBar({
 
       const idsToRemove = new Set<string>();
       prev.forEach((n) => {
-        const tag = (n.tag || "").toLowerCase();
-        const shouldRemove =
-          (tabType === "meetings" && tag !== "booking" && tag !== "lead") ||
-          (tabType === "bookings" && tag === "booking") ||
-          (tabType === "leads" && tag === "lead");
-        if (shouldRemove) {
+        if (notificationMatchesTab(n, tabType)) {
           idsToRemove.add(n.id);
           deletedIds.add(n.id);
         }

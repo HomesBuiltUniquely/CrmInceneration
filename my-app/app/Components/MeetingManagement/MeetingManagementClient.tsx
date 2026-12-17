@@ -253,6 +253,49 @@ function MeetingManagementClientInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, role, boardKey]);
 
+  const deepLinkAppointmentId = (searchParams.get("appointmentId") ?? "").trim();
+  const deepLinkHandledRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!ready || !canAccessMeetingManagement(role) || loading) return;
+    if (!deepLinkAppointmentId) return;
+    if (deepLinkHandledRef.current === deepLinkAppointmentId) return;
+
+    const idNum = Number(deepLinkAppointmentId);
+    const pool = [...meetings, ...quoteSentMeetings];
+    const match = pool.find((row) => {
+      const aid = row.appointmentId ?? row.id;
+      if (aid == null) return false;
+      if (String(aid) === deepLinkAppointmentId) return true;
+      return Number.isFinite(idNum) && Number(aid) === idNum;
+    });
+
+    if (match) {
+      deepLinkHandledRef.current = deepLinkAppointmentId;
+      setViewDir(-1);
+      setBoard("table");
+      setDetail(match);
+      return;
+    }
+
+    if (!loading && pool.length > 0) {
+      deepLinkHandledRef.current = deepLinkAppointmentId;
+      setToast({
+        id: Date.now(),
+        message:
+          "Could not open that meeting. It may have been rescheduled or is outside your access.",
+        tone: "error",
+      });
+    }
+  }, [
+    ready,
+    role,
+    loading,
+    deepLinkAppointmentId,
+    meetings,
+    quoteSentMeetings,
+  ]);
+
   const beginReschedule = (row: MeetingRecord) => {
     setScheduleError("");
     setConfirmTarget(row);

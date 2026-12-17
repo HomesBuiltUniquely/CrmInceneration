@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import type { BookingStatus, BookingTokenTab, DealRow, FinanceReviewStatus, TokenStatus } from "../types";
 import {
@@ -659,6 +659,8 @@ export default function DealsTable({
   const searchParams = useSearchParams();
   const highlightId = searchParams.get("highlight") ?? "";
   const fromBookingDone = searchParams.get("from") === "booking-done";
+  const openPanelFromUrl = searchParams.get("openPanel") === "1";
+  const leadSearchFromUrl = (searchParams.get("q") ?? "").trim();
 
   const [rows, setRows] = useState<DealRow[]>([]);
   const [page, setPage] = useState(0);
@@ -734,6 +736,23 @@ export default function DealsTable({
     setPanelOpen(false);
     setSelectedDeal(null);
   }, []);
+
+  const deepLinkPanelOpenedRef = useRef(false);
+
+  useEffect(() => {
+    if (leadSearchFromUrl && tabSearchInput !== leadSearchFromUrl) {
+      setTabSearchInput(leadSearchFromUrl);
+    }
+  }, [leadSearchFromUrl, tabSearchInput]);
+
+  useEffect(() => {
+    if (loading || !openPanelFromUrl || !highlightId || deepLinkPanelOpenedRef.current) return;
+    const row = displayRows.find((r) => r.id === highlightId);
+    if (row) {
+      deepLinkPanelOpenedRef.current = true;
+      openPanel(row, "view");
+    }
+  }, [loading, openPanelFromUrl, highlightId, displayRows, openPanel]);
 
   const loadDeals = useCallback(async () => {
     setLoading(true);
