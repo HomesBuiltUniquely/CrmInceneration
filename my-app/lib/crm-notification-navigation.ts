@@ -1,7 +1,8 @@
 import type { NotificationItem } from "@/app/Components/Notification/Notify";
 import { getCrmAuthHeaders } from "@/lib/crm-client-auth";
-import { asCrmLeadType } from "@/lib/leads-filter";
+import { asCrmLeadType, type CrmLeadType } from "@/lib/leads-filter";
 import { notificationBucketForItem, type NotificationBucket } from "@/lib/crm-notification-categories";
+import { hubNumericLeadIdFromString } from "@/lib/recovery-pool-rows";
 
 export type NotificationNavigationTarget =
   | { kind: "lead"; path: string }
@@ -23,6 +24,70 @@ function payloadField(item: NotificationItem, ...keys: string[]): string {
 
 export function notificationCategory(item: NotificationItem): NotificationBucket {
   return notificationBucketForItem(item);
+}
+
+/** Hub notify / ERP inbox `lead_type` enum → CRM route segment. */
+export function crmInboxLeadTypeToCrm(raw: string | undefined): CrmLeadType | undefined {
+  if (!raw?.trim()) return undefined;
+  const token = raw.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  const map: Record<string, CrmLeadType> = {
+    EXTERNAL_LEAD: "formlead",
+    GOOGLE_ADS: "glead",
+    META_ADS: "mlead",
+    ADD_LEAD: "addlead",
+    WEBSITE_LEAD: "websitelead",
+    WALK_IN_LEAD: "walkinlead",
+    WHATSAPP: "whatsapplead",
+    IVR_CALL: "ivrlead",
+    SALES_POOL: "formlead",
+  };
+  return map[token];
+}
+
+function leadRowIdentifierValues(lead: Record<string, unknown>): string[] {
+  const raw = [
+    lead.leadIdentifier,
+    lead.lead_identifier,
+    lead.leadId,
+    lead.uniqueId,
+    lead.customerId,
+  ];
+  return raw
+    .map((v) => String(v ?? "").trim().toUpperCase())
+    .filter(Boolean);
+}
+
+function pickLeadRow(
+  rows: Record<string, unknown>[],
+  needle: string,
+): Record<string, unknown> | undefined {
+  const upper = needle.trim().toUpperCase();
+  if (!upper) return undefined;
+
+  const exact = rows.find((lead) => leadRowIdentifierValues(lead).includes(upper));
+  if (exact) return exact;
+
+  const partial = rows.find((lead) =>
+    leadRowIdentifierValues(lead).some((id) => id.includes(upper) || upper.includes(id)),
+  );
+  if (partial) return partial;
+
+  if (rows.length === 1) return rows[0];
+  return undefined;
+}
+
+function resolveNumericLeadId(lead: Record<string, unknown>): string {
+  const candidates = [lead.hubLeadId, lead.id, lead.leadId];
+  for (const c of candidates) {
+    if (c === undefined || c === null) continue;
+    const numeric = hubNumericLeadIdFromString(String(c));
+    if (/^\d+$/.test(numeric)) return numeric;
+  }
+  return "";
+}
+
+function leadDetailPath(leadType: CrmLeadType, numericLeadId: string): string {
+  return `/Leads/${leadType}/${numericLeadId}`;
 }
 
 /** Sync path when no lead API lookup is required. */
@@ -66,8 +131,15 @@ export function buildNotificationNavigationTarget(
   }
 
   if (category === "lead") {
-    if (!leadIdentifier) return null;
     const leadTypeHint = payloadField(item, "lead_type", "leadType");
+    const hubIdRaw = payloadField(item, "hub_lead_id", "hubLeadId");
+    const numericFromPayload = hubIdRaw ? hubNumericLeadIdFromString(hubIdRaw) : "";
+    if (/^\d+$/.test(numericFromPayload)) {
+      const crmType =
+        crmInboxLeadTypeToCrm(leadTypeHint) ?? asCrmLeadType(leadTypeHint, "formlead");
+      return { kind: "lead", path: leadDetailPath(crmType, numericFromPayload) };
+    }
+    if (!leadIdentifier) return null;
     return { kind: "lead_lookup", leadIdentifier, leadTypeHint: leadTypeHint || undefined };
   }
 
@@ -103,6 +175,7 @@ export async function resolveLeadForNavigation(
   const qs = new URLSearchParams();
   qs.set("mergeAll", "1");
   qs.set("search", needle);
+  qs.set("newCrmGlobalSearch", "true");
   qs.set("page", "0");
   qs.set("size", "50");
 
@@ -119,36 +192,18 @@ export async function resolveLeadForNavigation(
     : Array.isArray(payload)
       ? payload
       : [];
-  const upperNeedle = needle.toUpperCase();
-
-  const found = rows.find((lead: Record<string, unknown>) => {
-    const li = String(
-      lead.leadIdentifier ?? lead.lead_identifier ?? lead.leadId ?? lead.uniqueId ?? "",
-    )
-      .trim()
-      .toUpperCase();
-    return li && li === upperNeedle;
-  }) as Record<string, unknown> | undefined;
-
+  const found = pickLeadRow(rows as Record<string, unknown>[], needle);
   if (!found) return null;
 
-  let numericLeadId = "";
-  if (found.id !== undefined && found.id !== null) numericLeadId = String(found.id);
-  else if (found.leadId !== undefined && found.leadId !== null) numericLeadId = String(found.leadId);
-  else if (found.hubLeadId !== undefined && found.hubLeadId !== null) {
-    numericLeadId = String(found.hubLeadId);
-  }
-
+  const numericLeadId = resolveNumericLeadId(found);
   if (!numericLeadId) return null;
 
-  const rawLeadType =
-    (leadTypeHint && leadTypeHint.trim()) ||
-    String(found.leadType ?? found.type ?? "").trim() ||
-    undefined;
-  const leadType = asCrmLeadType(rawLeadType, "formlead");
+  const fromInboxHint = crmInboxLeadTypeToCrm(leadTypeHint);
+  const fromRow = asCrmLeadType(String(found.leadType ?? found.type ?? "").trim(), "formlead");
+  const leadType = fromInboxHint ?? fromRow;
 
   return {
-    path: `/Leads/${leadType}/${numericLeadId}`,
+    path: leadDetailPath(leadType, numericLeadId),
     numericLeadId,
     leadType,
   };
@@ -166,6 +221,7 @@ export async function resolveNotificationNavigation(
     );
     return resolved?.path ?? null;
   }
+  if (target.kind === "lead") return target.path;
   return target.path;
 }
 
