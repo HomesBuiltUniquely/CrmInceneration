@@ -7,6 +7,7 @@ import {
 } from "@/lib/crm-inbox-mapper";
 import type { NotificationItem } from "@/app/Components/Notification/Notify";
 import { readStoredCrmToken } from "@/lib/crm-client-auth";
+import { withoutLeadChatMentionBellNotifications } from "@/lib/lead-chat/exclude-mention-notifications";
 
 const INBOX_LIMIT = 200;
 
@@ -23,9 +24,10 @@ export async function fetchCrmInboxNotifications(): Promise<NotificationItem[]> 
   });
   if (!res.ok) return [];
   const json = await res.json().catch(() => ({}));
-  return parseInboxListPayload(json).map((row: CrmInboxRow) =>
+  const items = parseInboxListPayload(json).map((row: CrmInboxRow) =>
     mapInboxRowToNotificationItem(row),
   );
+  return withoutLeadChatMentionBellNotifications(items);
 }
 
 export async function markCrmInboxRead(id: string): Promise<void> {

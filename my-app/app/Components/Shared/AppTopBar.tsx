@@ -6,7 +6,7 @@ import {
   CRM_ROLE_STORAGE_KEY,
   CRM_USER_NAME_STORAGE_KEY,
 } from "@/lib/auth/api";
-import { getCrmAuthHeaders, readStoredCrmToken } from "@/lib/crm-client-auth";
+import { readStoredCrmToken } from "@/lib/crm-client-auth";
 import { asCrmLeadType } from "@/lib/leads-filter";
 import { loadNotifications } from "@/lib/notification-service";
 import { useCrmNotifications } from "@/app/Components/CrmNotificationProvider";
@@ -66,17 +66,6 @@ function saveDeletedIds(ids: Set<string>, username: string): void {
 function applyReadState(items: NotificationItem[], username: string): NotificationItem[] {
   const readIds = getReadIds(username);
   return items.map((n) => (n.read || readIds.has(n.id) ? { ...n, read: true } : n));
-}
-
-function persistChatMentionRead(id: string): void {
-  const match = /^chat-mention-(\d+)$/.exec(id);
-  if (!match) return;
-  void fetch(`/api/crm/lead-chat/mentions/${match[1]}/read`, {
-    method: "POST",
-    headers: getCrmAuthHeaders(),
-  }).catch(() => {
-    /* The bell already stored this id locally. */
-  });
 }
 
 function applyDeletedState(items: NotificationItem[], username: string): NotificationItem[] {
@@ -239,7 +228,6 @@ export default function AppTopBar({
       const readIds = getReadIds(username);
       updated.forEach((n) => {
         readIds.add(n.id);
-        persistChatMentionRead(n.id);
       });
       saveReadIds(readIds, username);
       return updated;
@@ -256,7 +244,6 @@ export default function AppTopBar({
       const readIds = getReadIds(username);
       readIds.add(id);
       saveReadIds(readIds, username);
-      persistChatMentionRead(id);
       return updated;
     });
   };

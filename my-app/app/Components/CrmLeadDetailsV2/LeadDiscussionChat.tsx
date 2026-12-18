@@ -424,6 +424,8 @@ export default function LeadDiscussionChat({
       });
       const data = (await res.json().catch(() => ({}))) as LeadChatThread & { error?: string; message?: string };
       if (!res.ok) throw new Error(data.error || data.message || "Could not load the chat.");
+      loadedRef.current = true;
+      setError("");
       applyThread(data, scroll);
       if (socketRef.current?.readyState === WebSocket.OPEN) {
         wsCapsRef.current.seen = true;
@@ -468,6 +470,18 @@ export default function LeadDiscussionChat({
     if (!viewing) return;
     scrollToLatest();
   }, [viewing, scrollToLatest]);
+
+  /** If the socket never delivers history, still load the thread over HTTP so send can use REST. */
+  useEffect(() => {
+    if (!viewing || !leadId.trim()) return;
+    const timer = window.setTimeout(() => {
+      if (loadedRef.current) return;
+      void loadThread(true).catch((err) => {
+        setError(err instanceof Error ? err.message : "Could not load the chat.");
+      });
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [viewing, leadId, leadIdentifier, loadThread]);
 
   useEffect(() => {
     if (!thread) return;
@@ -609,10 +623,11 @@ export default function LeadDiscussionChat({
           return;
         }
         if (data.type === "ready") {
+          const identifier = (leadIdentifier ?? "").trim() || leadId.trim();
           socket.send(JSON.stringify({
             action: "join",
             leadId,
-            leadIdentifier: leadIdentifier ?? "",
+            leadIdentifier: identifier,
           }));
           return;
         }
@@ -737,7 +752,8 @@ export default function LeadDiscussionChat({
           if (
             !data.requestId &&
             errorText !== "Unknown chat action." &&
-            !errorText.startsWith("Join the lead before typing")
+            !errorText.startsWith("Join the lead before typing") &&
+            !errorText.startsWith("Join the lead before sending")
           ) {
             setError(errorText);
           }
@@ -988,6 +1004,28 @@ export default function LeadDiscussionChat({
     }, 2000);
   }
 
+  async function postMessageHttp(text: string) {
+    const identifier = (leadIdentifier ?? "").trim() || leadId.trim();
+    const res = await fetch(`/api/crm/lead-chat/${encodeURIComponent(leadId)}/messages`, {
+      method: "POST",
+      headers: getCrmAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        message: text,
+        mentionedUserIds: mentionedIdsFor(text),
+        replyToMessageId: replyTo?.id != null && replyTo.id !== "" ? Number(replyTo.id) : null,
+        leadIdentifier: identifier,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      message?: string | LeadChatMessageDto;
+    };
+    if (!res.ok) {
+      const errText = typeof data.message === "string" ? data.message : data.error;
+      throw new Error(errText || "Could not send the message.");
+    }
+  }
+
   async function submit() {
     const text = draft.trim();
     if (!text || sending || !leadId.trim()) return;
@@ -1005,7 +1043,7 @@ export default function LeadDiscussionChat({
             body: JSON.stringify({
               message: text,
               mentionedUserIds: mentionedIdsFor(text),
-              leadIdentifier: leadIdentifier ?? "",
+              leadIdentifier: (leadIdentifier ?? "").trim() || leadId.trim(),
             }),
           },
         );
@@ -1014,24 +1052,28 @@ export default function LeadDiscussionChat({
         await loadThread(false);
       } else {
         const socket = socketRef.current;
-        if (!socket || socket.readyState !== WebSocket.OPEN) {
-          throw new Error("Reconnecting to the discussion.");
+        const canSendOnSocket =
+          socket?.readyState === WebSocket.OPEN && wsJoinedRef.current;
+        if (canSendOnSocket) {
+          const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          await new Promise<void>((resolve, reject) => {
+            const timer = window.setTimeout(() => {
+              pendingRef.current.delete(requestId);
+              reject(new Error("The discussion did not respond."));
+            }, 15000);
+            pendingRef.current.set(requestId, { resolve, reject, timer });
+            socket.send(JSON.stringify({
+              action: "send",
+              requestId,
+              message: text,
+              mentionedUserIds: mentionedIdsFor(text),
+              replyToMessageId: replyTo?.id != null && replyTo.id !== "" ? Number(replyTo.id) : null,
+            }));
+          });
+        } else {
+          await postMessageHttp(text);
+          await loadThread(false);
         }
-        const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        await new Promise<void>((resolve, reject) => {
-          const timer = window.setTimeout(() => {
-            pendingRef.current.delete(requestId);
-            reject(new Error("The discussion did not respond."));
-          }, 15000);
-          pendingRef.current.set(requestId, { resolve, reject, timer });
-          socket.send(JSON.stringify({
-            action: "send",
-            requestId,
-            message: text,
-            mentionedUserIds: mentionedIdsFor(text),
-            replyToMessageId: replyTo?.id != null && replyTo.id !== "" ? Number(replyTo.id) : null,
-          }));
-        });
       }
       setDraft("");
       setReplyTo(null);
