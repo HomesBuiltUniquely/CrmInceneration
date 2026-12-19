@@ -567,6 +567,8 @@ export type MeetingBoardQuery = {
   meetingKinds?: Array<"PRE10" | "DRR">;
   /** Customer / phone / email / designer / sales. Hub ignores this on summary cards. */
   search?: string;
+  /** Notify deep-link: load this appointment (ignores date window). */
+  appointmentId?: number;
   page?: number;
   pageSize?: number;
 };
@@ -1008,8 +1010,12 @@ export function meetingBoardQueryFromSearchParams(params: URLSearchParams): Meet
   if (branches.length) query.branches = branches;
   // Kind and progress stay on the list. Hub ignores them for summary, and sending
   // them used to reload the board and replace the full-window card counts.
-  const search = (params.get("q") ?? "").trim();
-  if (search) query.search = search;
+  const hasAppointmentDeepLink = /^\d+$/.test((params.get("appointmentId") ?? "").trim());
+  if (!hasAppointmentDeepLink) {
+    const search = (params.get("q") ?? "").trim();
+    if (search) query.search = search;
+  }
+  // When ?appointmentId= is set, skip ?q= — Hub search does not match AL-* lead identifiers.
   return query;
 }
 
@@ -1080,6 +1086,9 @@ export async function loadMeetingBoard(query: MeetingBoardQuery = {}): Promise<M
     for (const progress of scoped.progress ?? []) params.append("progress", progress);
     for (const kind of scoped.meetingKinds ?? []) params.append("meetingKind", kind);
     if (scoped.search) params.set("search", scoped.search);
+    if (scoped.appointmentId != null && scoped.appointmentId > 0) {
+      params.set("appointmentId", String(scoped.appointmentId));
+    }
     params.set("page", String(page));
     params.set("pageSize", String(hubPageSize));
     return params;
@@ -1154,6 +1163,26 @@ export async function loadMeetingBoard(query: MeetingBoardQuery = {}): Promise<M
     pageSize: hubPageSize,
     summary,
   };
+}
+
+/** Bell deep-link: fetch one row when it is outside the loaded board window. */
+export async function resolveMeetingRecordByAppointmentId(
+  appointmentId: number,
+): Promise<MeetingRecord | null> {
+  if (!Number.isFinite(appointmentId) || appointmentId <= 0) return null;
+  const data = await loadMeetingBoard({
+    allDates: true,
+    appointmentId,
+    page: 1,
+    pageSize: 10,
+  });
+  const pool = [...data.meetings, ...data.quoteSentMeetings];
+  return (
+    pool.find((row) => {
+      const aid = row.appointmentId ?? row.id;
+      return aid != null && Number(aid) === appointmentId;
+    }) ?? null
+  );
 }
 
 export type MeetingActivityAction = "SCHEDULED" | "RESCHEDULED" | "CANCELLED" | "FEEDBACK";

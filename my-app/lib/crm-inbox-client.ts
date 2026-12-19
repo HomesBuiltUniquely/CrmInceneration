@@ -8,7 +8,15 @@ import {
 import type { NotificationItem } from "@/app/Components/Notification/Notify";
 import { readStoredCrmToken } from "@/lib/crm-client-auth";
 
+/** Same as Design bell list cap (DesignNotificationProvider INBOX_LIST_LIMIT). */
 const INBOX_LIMIT = 200;
+
+/**
+ * Display lifetime (NotifyProject cleanup, same as Design inbox):
+ * - Unread: up to ~30 days (deleted when created_at older than 30d)
+ * - Read: removed ~24 hours after read_at
+ * See NotifyProject CRM_INBOX.md / DESIGN_INBOX.md.
+ */
 
 function authHeaders(): HeadersInit {
   const token = readStoredCrmToken();
@@ -16,16 +24,21 @@ function authHeaders(): HeadersInit {
 }
 
 export async function fetchCrmInboxNotifications(): Promise<NotificationItem[]> {
+  if (!readStoredCrmToken()) {
+    return [];
+  }
   const qs = new URLSearchParams({ limit: String(INBOX_LIMIT) });
   const res = await fetch(`/api/crm/inbox?${qs}`, {
     headers: authHeaders(),
     cache: "no-store",
   });
-  if (!res.ok) return [];
+  if (!res.ok) {
+    console.warn("[crm-inbox] GET /api/crm/inbox failed", res.status);
+    return [];
+  }
   const json = await res.json().catch(() => ({}));
-  return parseInboxListPayload(json).map((row: CrmInboxRow) =>
-    mapInboxRowToNotificationItem(row),
-  );
+  const rows = parseInboxListPayload(json);
+  return rows.map((row: CrmInboxRow) => mapInboxRowToNotificationItem(row));
 }
 
 export async function markCrmInboxRead(id: string): Promise<void> {

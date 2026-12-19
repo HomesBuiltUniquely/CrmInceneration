@@ -39,7 +39,12 @@ export default function BookingTokenClient() {
   const searchParams = useSearchParams();
   const fromBookingDone = searchParams.get("from") === "booking-done";
   const highlightId = searchParams.get("highlight") ?? "";
-  const [tab, setTab] = useState<BookingTokenTab>("all");
+  const tabFromUrl = searchParams.get("tab");
+  const initialTab: BookingTokenTab =
+    tabFromUrl === "token" || tabFromUrl === "booking" || tabFromUrl === "cancel"
+      ? tabFromUrl
+      : "all";
+  const [tab, setTab] = useState<BookingTokenTab>(initialTab);
   const [dateFilter, setDateFilter] = useState<BookingDateFilterState>({
     ...DEFAULT_BOOKING_DATE_FILTER,
     dateMode: "all",
@@ -65,6 +70,10 @@ export default function BookingTokenClient() {
     const highlight = searchParams.get("highlight")?.trim();
     const openPanel = searchParams.get("openPanel") === "1";
     const q = searchParams.get("q")?.trim();
+    const urlTab = searchParams.get("tab");
+    if (urlTab === "token" || urlTab === "booking" || urlTab === "cancel" || urlTab === "all") {
+      setTab(urlTab === "all" ? "all" : urlTab);
+    }
     if (!highlight && !openPanel && !q) return;
     setDateFilter({
       preset: "all",

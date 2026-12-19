@@ -19,7 +19,10 @@ Set on Project-ERP:
 ```properties
 hub.notify.crm-enabled=true
 hub.notify.crm-legacy-enabled=false
+hub.notify.api-key=design-notification
 ```
+
+`hub.notify.api-key` **must match** NotifyProject `NOTIFY_API_KEY` (`conf/config.env`). If they differ, legacy `meeting_details` can still get rows but **`crm_user_notifications` stays empty** (inbox POST returns 401).
 
 Roll back legacy bell data path only (inbox off):
 
@@ -28,3 +31,25 @@ hub.notify.crm-legacy-enabled=true
 ```
 
 Unset `NEXT_PUBLIC_CRM_INBOX_V2` or set to `0`.
+
+## How long notifications stay visible (same as Design)
+
+NotifyProject stores V2 rows in **`crm_user_notifications`** (not legacy `leadDetails`).
+
+| State | Bell visibility | When removed from DB |
+|--------|-----------------|----------------------|
+| **Unread** | Up to **30 days** from `created_at` | Cleanup every 15m |
+| **Read** | Up to **24 hours** after `read_at` | Then deleted |
+
+The bell loads up to **200** rows (newest first), matching Design’s inbox list limit.
+
+If you see data in MySQL but an empty bell:
+
+1. Confirm the row is in **`crm_user_notifications`** for your Hub **`user_id`** (not only legacy tables).
+2. **Meetings:** a row in **`meeting_details`** only means legacy notify ran (`hub.notify.crm-legacy-enabled` + `/v1/meetings/*`). The V2 bell needs **`hub.notify.crm-enabled=true`** on Project-ERP so Hub posts to `/v1/crm/inbox/events`.
+3. Confirm **`NEXT_PUBLIC_CRM_INBOX_V2=1`** and you are logged in (`crm_token` present).
+4. Check the browser console for `[crm-inbox] GET /api/crm/inbox failed` (401/502).
+5. If inbox POST failed, check ERP **`hub_notify_outbox`** and Hub logs for `[CrmNotificationService]`.
+6. If the row was **read** more than 24h ago, cleanup may have deleted it already.
+
+**Booking bell click:** opens `/booking-token?highlight={dealUuid}&openPanel=1` (no `q=`). Requires `GET /v1/booking-token/deals/{recordId}` on Hub.

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { BookingStatus, BookingTokenTab, DealRow, FinanceReviewStatus, TokenStatus } from "../types";
 import {
   financeReviewBadgeClass,
@@ -38,6 +38,7 @@ import {
   fetchDashboardDealRows,
   fetchDashboardDealsPage,
   filterDealRowsForTab,
+  resolveDealRowByRecordId,
 } from "@/lib/booking-token-deals-fetch";
 import type { BookingDateFilterState } from "@/lib/booking-token-date-filter";
 import type { BookingDealFilterState } from "@/lib/booking-token-deal-filters";
@@ -656,6 +657,8 @@ export default function DealsTable({
   onDealsChanged,
   onConvertedToBooking,
 }: Props) {
+  const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const highlightId = searchParams.get("highlight") ?? "";
   const fromBookingDone = searchParams.get("from") === "booking-done";
@@ -740,18 +743,48 @@ export default function DealsTable({
   const deepLinkPanelOpenedRef = useRef(false);
 
   useEffect(() => {
-    if (leadSearchFromUrl && tabSearchInput !== leadSearchFromUrl) {
+    if (!highlightId || !openPanelFromUrl) return;
+    if (!(searchParams.get("q") ?? "").trim()) return;
+    const sp = new URLSearchParams(searchParams.toString());
+    sp.delete("q");
+    const qs = sp.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }, [highlightId, openPanelFromUrl, pathname, router, searchParams]);
+
+  useEffect(() => {
+    if (leadSearchFromUrl && !highlightId && tabSearchInput !== leadSearchFromUrl) {
       setTabSearchInput(leadSearchFromUrl);
     }
-  }, [leadSearchFromUrl, tabSearchInput]);
+  }, [leadSearchFromUrl, highlightId, tabSearchInput]);
 
   useEffect(() => {
     if (loading || !openPanelFromUrl || !highlightId || deepLinkPanelOpenedRef.current) return;
+
     const row = displayRows.find((r) => r.id === highlightId);
     if (row) {
       deepLinkPanelOpenedRef.current = true;
       openPanel(row, "view");
+      return;
     }
+
+    let cancelled = false;
+    void resolveDealRowByRecordId(highlightId).then((fetched) => {
+      if (cancelled || !fetched) {
+        if (!cancelled) {
+          deepLinkPanelOpenedRef.current = true;
+          setLoadError(
+            "Could not open that booking deal. It may be outside your access or was removed.",
+          );
+        }
+        return;
+      }
+      deepLinkPanelOpenedRef.current = true;
+      openPanel(fetched, "view");
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [loading, openPanelFromUrl, highlightId, displayRows, openPanel]);
 
   const loadDeals = useCallback(async () => {

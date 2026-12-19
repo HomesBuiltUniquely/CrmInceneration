@@ -20,6 +20,7 @@ import {
   fetchCrmInboxWsTicket,
   openCrmInboxWebSocket,
 } from "@/lib/crm-inbox-ws";
+import { readStoredCrmToken } from "@/lib/crm-client-auth";
 
 const POLL_MS = 20_000;
 const WS_TICKET_REFRESH_MS = 4 * 60_000;
@@ -57,6 +58,10 @@ export function CrmNotificationProvider({ children }: { children: ReactNode }) {
 
   const refreshInbox = useCallback(async () => {
     if (!enabled || refreshInFlight.current) return;
+    if (!readStoredCrmToken()) {
+      setNotifications([]);
+      return;
+    }
     refreshInFlight.current = true;
     try {
       const items = await fetchCrmInboxNotifications();

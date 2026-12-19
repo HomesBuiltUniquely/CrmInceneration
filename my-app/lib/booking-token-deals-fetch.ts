@@ -1,5 +1,9 @@
 import type { BookingTokenTab, DealRow } from "@/app/Components/BookingToken/types";
-import { fetchBookingTokenDeals, type BookingTokenDeal } from "@/lib/booking-done-api";
+import {
+  fetchBookingTokenDeals,
+  fetchBookingTokenGlobalSearch,
+  type BookingTokenDeal,
+} from "@/lib/booking-done-api";
 import {
   bookingDateFilterApiParams,
   dealMatchesDateModeWindow,
@@ -16,6 +20,7 @@ import {
 } from "@/lib/booking-token-deal-filters";
 import { listingTypeQueryForTab, resolveListingType } from "@/lib/booking-token-listing-type";
 import { bookingTokenDealToDealRow } from "@/lib/booking-token-leads";
+import { getCrmAuthHeaders } from "@/lib/crm-client-auth";
 
 export type BookingDashboardFetchOptions = {
   tab: BookingTokenTab;
@@ -236,4 +241,40 @@ export async function fetchDashboardDealsPage(
     totalElements: response.totalElements,
     totalPages: Math.max(1, response.totalPages),
   };
+}
+
+/** Bell deep-link: load one deal when it is not on the current deals page. */
+/** Bell deep-link when payload has lead id but no booking_record_id (legacy / manual rows). */
+export async function resolveDealRowByLeadIdentifier(
+  leadIdentifier: string,
+): Promise<DealRow | null> {
+  const needle = leadIdentifier.trim();
+  if (needle.length < 2) return null;
+  try {
+    const result = await fetchBookingTokenGlobalSearch({ q: needle, page: 0, size: 20 });
+    const upper = needle.toUpperCase();
+    const deals = result.deals ?? [];
+    const exact = deals.find(
+      (d) => String(d.leadIdentifier ?? "").trim().toUpperCase() === upper,
+    );
+    const deal = exact ?? deals[0];
+    if (!deal || !String(deal.id ?? "").trim()) return null;
+    return bookingTokenDealToDealRow(deal);
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveDealRowByRecordId(recordId: string): Promise<DealRow | null> {
+  const id = recordId.trim();
+  if (!id) return null;
+  const res = await fetch(`/api/crm/booking-token/deals/${encodeURIComponent(id)}`, {
+    cache: "no-store",
+    credentials: "include",
+    headers: getCrmAuthHeaders({ Accept: "application/json" }),
+  });
+  if (!res.ok) return null;
+  const json = (await res.json().catch(() => null)) as BookingTokenDeal | null;
+  if (!json || typeof json !== "object" || !String(json.id ?? "").trim()) return null;
+  return bookingTokenDealToDealRow(json);
 }

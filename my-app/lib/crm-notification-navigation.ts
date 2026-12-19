@@ -3,12 +3,26 @@ import { getCrmAuthHeaders } from "@/lib/crm-client-auth";
 import { asCrmLeadType, type CrmLeadType } from "@/lib/leads-filter";
 import { notificationBucketForItem, type NotificationBucket } from "@/lib/crm-notification-categories";
 import { hubNumericLeadIdFromString } from "@/lib/recovery-pool-rows";
+import {
+  resolveDealRowByLeadIdentifier,
+  resolveDealRowByRecordId,
+} from "@/lib/booking-token-deals-fetch";
 
 export type NotificationNavigationTarget =
   | { kind: "lead"; path: string }
   | { kind: "meeting"; path: string }
   | { kind: "booking"; path: string }
+  | { kind: "booking_lookup"; leadIdentifier: string; listingHint?: string }
   | { kind: "lead_lookup"; leadIdentifier: string; leadTypeHint?: string };
+
+export function buildBookingTokenDeepLink(recordId: string, listingHint?: string): string {
+  const sp = new URLSearchParams();
+  sp.set("highlight", recordId.trim());
+  sp.set("openPanel", "1");
+  const listing = (listingHint ?? "").trim().toLowerCase();
+  sp.set("tab", listing === "token" || listing === "booking" ? listing : "all");
+  return `/booking-token?${sp.toString()}`;
+}
 
 function payloadField(item: NotificationItem, ...keys: string[]): string {
   const p = item.inbox?.payload;
@@ -101,13 +115,16 @@ export function buildNotificationNavigationTarget(
 
   if (category === "meeting") {
     const appointmentRaw =
-      payloadField(item, "appointment_id", "appointmentId") ||
-      "";
+      payloadField(item, "appointment_id", "appointmentId") || "";
     const sp = new URLSearchParams();
     sp.set("preset", "all");
-    if (leadIdentifier) sp.set("q", leadIdentifier);
-    if (appointmentRaw) sp.set("appointmentId", appointmentRaw);
-    if (sp.toString().length === 0 && !appointmentRaw) return null;
+    // Hub board search matches name/phone/designer/sales — not AL-* lead ids. Deep-link by appointment.
+    if (appointmentRaw) {
+      sp.set("appointmentId", appointmentRaw);
+    } else if (leadIdentifier) {
+      sp.set("q", leadIdentifier);
+    }
+    if (!appointmentRaw && !leadIdentifier) return null;
     return {
       kind: "meeting",
       path: `/meeting-management?${sp.toString()}`,
@@ -117,17 +134,21 @@ export function buildNotificationNavigationTarget(
   if (category === "booking") {
     const recordId =
       payloadField(item, "booking_record_id", "bookingRecordId", "record_id", "recordId") || "";
-    if (!recordId && !leadIdentifier) return null;
-    const sp = new URLSearchParams();
+    const listing = payloadField(item, "listing_type", "listingType");
     if (recordId) {
-      sp.set("highlight", recordId);
-      sp.set("openPanel", "1");
+      return {
+        kind: "booking",
+        path: buildBookingTokenDeepLink(recordId, listing),
+      };
     }
-    if (leadIdentifier) sp.set("q", leadIdentifier);
-    return {
-      kind: "booking",
-      path: `/booking-token?${sp.toString()}`,
-    };
+    if (leadIdentifier) {
+      return {
+        kind: "booking_lookup",
+        leadIdentifier,
+        listingHint: listing || undefined,
+      };
+    }
+    return null;
   }
 
   if (category === "lead") {
@@ -220,6 +241,25 @@ export async function resolveNotificationNavigation(
       target.leadTypeHint,
     );
     return resolved?.path ?? null;
+  }
+  if (target.kind === "booking_lookup") {
+    const row = await resolveDealRowByLeadIdentifier(target.leadIdentifier);
+    if (row?.id) {
+      return buildBookingTokenDeepLink(row.id, target.listingHint ?? row.listingType);
+    }
+    return null;
+  }
+  if (target.kind === "booking") {
+    const recordId =
+      payloadField(item, "booking_record_id", "bookingRecordId", "record_id", "recordId") || "";
+    if (recordId) {
+      const row = await resolveDealRowByRecordId(recordId);
+      if (row?.id) {
+        const listing = payloadField(item, "listing_type", "listingType");
+        return buildBookingTokenDeepLink(row.id, listing || row.listingType);
+      }
+    }
+    return target.path;
   }
   if (target.kind === "lead") return target.path;
   return target.path;
