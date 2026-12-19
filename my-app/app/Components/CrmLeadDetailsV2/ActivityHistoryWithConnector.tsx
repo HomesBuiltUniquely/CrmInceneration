@@ -40,6 +40,8 @@ import RecordingPlayerModal, {
   type RecordingPlayerTarget,
 } from "@/app/Components/Shared/RecordingPlayerModal";
 import LeadDiscussionChat from "./LeadDiscussionChat";
+import { useOptionalLeadDetailV2 } from "./LeadDetailV2Context";
+import { isClosedWonBookingDoneSubstage } from "@/lib/milestone-substage-map";
 import {
   classifyPaymentActivityBucket,
   detectPaymentReceivedKind,
@@ -597,6 +599,11 @@ const ActivityHistoryWithConnector = forwardRef<
   { activities, quoteOpenSummary, leadType, leadId, leadIdentifier, loadHubCalls, onChatUnreadChange },
   ref,
 ) {
+  const leadDetail = useOptionalLeadDetailV2();
+  const chatTabLast = isClosedWonBookingDoneSubstage(
+    leadDetail?.milestoneSubLabel ?? leadDetail?.lead.stageBlock?.milestoneSubStage ?? "",
+  );
+
   const activitiesKey = activityListKey(activities);
   const hasApiActivities = Boolean(activities && activities.length > 0);
   const numericLeadId = Number(leadId);
@@ -952,6 +959,19 @@ const ActivityHistoryWithConnector = forwardRef<
       ? { left: "50%", top: "50%", transform: panelTransform }
       : { left: panelPosition.x, top: panelPosition.y, transform: panelTransform };
 
+  const chatFilterPill = (
+    <FilterPill
+      active={filter === "chat"}
+      onClick={() => {
+        reportChatUnread(false);
+        setFilter("chat");
+      }}
+      label="Chat"
+      icon="💬"
+      alert={chatUnread && filter !== "chat"}
+    />
+  );
+
   const modal =
     open && portalReady
       ? createPortal(
@@ -1054,16 +1074,7 @@ const ActivityHistoryWithConnector = forwardRef<
                     icon="🔗"
                   />
                 ) : null}
-                <FilterPill
-                  active={filter === "chat"}
-                  onClick={() => {
-                    reportChatUnread(false);
-                    setFilter("chat");
-                  }}
-                  label="Chat"
-                  icon="💬"
-                  alert={chatUnread && filter !== "chat"}
-                />
+                {!chatTabLast ? chatFilterPill : null}
                 {filterCounts.booking_token > 0 ? (
                   <FilterPill
                     active={filter === "booking_token"}
@@ -1083,6 +1094,7 @@ const ActivityHistoryWithConnector = forwardRef<
                     icon="₹"
                   />
                 ) : null}
+                {chatTabLast ? chatFilterPill : null}
               </div>
 
               {filter === "call_log" && loadHubCalls && callLogHubView === "phone_call_log" ? (
