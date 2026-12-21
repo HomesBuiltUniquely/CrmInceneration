@@ -53,3 +53,14 @@ If you see data in MySQL but an empty bell:
 6. If the row was **read** more than 24h ago, cleanup may have deleted it already.
 
 **Booking bell click:** opens `/booking-token?highlight={dealUuid}&openPanel=1` (no `q=`). Requires `GET /v1/booking-token/deals/{recordId}` on Hub.
+
+## Legacy Notify tables (after cutover)
+
+Once the CRM bell is V2-only and Hub has `hub.notify.crm-legacy-enabled=false`, optionally purge old rows in NotifyProject:
+
+```env
+LEGACY_NOTIFY_PURGE_ENABLED=true
+LEGACY_NOTIFY_PURGE_DAYS=30
+```
+
+Purges `meeting_details`, `leadDetails`, `booking`, `successful` by `created_at` (does **not** touch `crm_user_notifications` / `design_user_notifications`). See [CRM_INBOX.md](../../../NotifyProject/CRM_INBOX.md).

@@ -17,6 +17,7 @@
 2. Enable `hub.notify.crm-enabled` + FE v2 flag.
 3. After bell stable: `hub.notify.crm-legacy-enabled=false`.
 4. Remove legacy `/api/crm/meetings/*` and `loadNotifications` usage (optional code delete).
+5. Optional: set Notify `LEGACY_NOTIFY_PURGE_ENABLED=true` to delete rows older than 30 days from `meeting_details` / `leadDetails` / `booking` / `successful` (not a table DROP).
 
 ## Monitor
 
