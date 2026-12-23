@@ -193,6 +193,7 @@ export default function NewLeadDetailPage({
   const canUsePaymentLinks = canUsePaymentLinkIntegration(viewerRoleKey);
   const [dealSection, setDealSection] =
     useState<DealControlSectionId>("deal-overview");
+  const [activityChatUnread, setActivityChatUnread] = useState(false);
   const canSeeCallsRecordings = canAccessRecordingCallLogs(viewerRoleKey);
   const canSeeQuoteOpenCount = canViewCustomerQuoteOpenCount(viewerRoleKey);
 
@@ -209,6 +210,7 @@ export default function NewLeadDetailPage({
             activeSectionId={dealSection}
             onActivityClick={openActivityPanel}
             onMainSectionClick={(sectionId) => setDealSection(sectionId)}
+            activityAlert={activityChatUnread}
           />
           <section className="rounded-xl border border-[#e1e6ed] bg-[#f3f5f8] p-3">
             <LeadDetailHeader isPopupMode={isPopupMode} />
@@ -227,7 +229,9 @@ export default function NewLeadDetailPage({
                       activities={lead.activities as ActivityItem[]}
                       leadType={leadType}
                       leadId={leadId}
+                      leadIdentifier={lead.leadId || lead.externalReferenceId || leadId}
                       loadHubCalls={canSeeCallsRecordings}
+                      onChatUnreadChange={setActivityChatUnread}
                       quoteOpenSummary={
                         canSeeQuoteOpenCount
                           ? {

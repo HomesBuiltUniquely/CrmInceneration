@@ -39,6 +39,9 @@ import type {
 import RecordingPlayerModal, {
   type RecordingPlayerTarget,
 } from "@/app/Components/Shared/RecordingPlayerModal";
+import LeadDiscussionChat from "./LeadDiscussionChat";
+import { useOptionalLeadDetailV2 } from "./LeadDetailV2Context";
+import { isClosedWonBookingDoneSubstage } from "@/lib/milestone-substage-map";
 import {
   classifyPaymentActivityBucket,
   detectPaymentReceivedKind,
@@ -77,6 +80,7 @@ type FilterId =
   | "notes"
   | "updates"
   | "quote_opens"
+  | "chat"
   | "booking_token"
   | "payments";
 type PaymentSubFilter = "all" | "links" | "settlements";
@@ -587,12 +591,19 @@ const ActivityHistoryWithConnector = forwardRef<
     quoteOpenSummary?: QuoteOpenSummary;
     leadType?: string;
     leadId?: string;
+    leadIdentifier?: string;
     loadHubCalls?: boolean;
+    onChatUnreadChange?: (unread: boolean) => void;
   }
 >(function ActivityHistoryWithConnector(
-  { activities, quoteOpenSummary, leadType, leadId, loadHubCalls },
+  { activities, quoteOpenSummary, leadType, leadId, leadIdentifier, loadHubCalls, onChatUnreadChange },
   ref,
 ) {
+  const leadDetail = useOptionalLeadDetailV2();
+  const chatTabLast = isClosedWonBookingDoneSubstage(
+    leadDetail?.milestoneSubLabel ?? leadDetail?.lead.stageBlock?.milestoneSubStage ?? "",
+  );
+
   const activitiesKey = activityListKey(activities);
   const hasApiActivities = Boolean(activities && activities.length > 0);
   const numericLeadId = Number(leadId);
@@ -731,6 +742,14 @@ const ActivityHistoryWithConnector = forwardRef<
   }, []);
 
   const [filter, setFilter] = useState<FilterId>("all");
+  const [chatUnread, setChatUnread] = useState(false);
+  const onChatUnreadChangeRef = useRef(onChatUnreadChange);
+  onChatUnreadChangeRef.current = onChatUnreadChange;
+
+  const reportChatUnread = useCallback((unread: boolean) => {
+    setChatUnread(unread);
+    onChatUnreadChangeRef.current?.(unread);
+  }, []);
   const [paymentSubFilter, setPaymentSubFilter] = useState<PaymentSubFilter>("all");
   const [callLogHubView, setCallLogHubView] = useState<CallLogHubView>("hub");
   const [phoneCallDirectionFilter, setPhoneCallDirectionFilter] =
@@ -916,7 +935,10 @@ const ActivityHistoryWithConnector = forwardRef<
     if (!open) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closePanel();
+      if (event.key !== "Escape") return;
+      const target = event.target;
+      if (target instanceof Element && target.closest("[data-lead-chat]")) return;
+      closePanel();
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -936,6 +958,19 @@ const ActivityHistoryWithConnector = forwardRef<
     positionMode === "centered"
       ? { left: "50%", top: "50%", transform: panelTransform }
       : { left: panelPosition.x, top: panelPosition.y, transform: panelTransform };
+
+  const chatFilterPill = (
+    <FilterPill
+      active={filter === "chat"}
+      onClick={() => {
+        reportChatUnread(false);
+        setFilter("chat");
+      }}
+      label="Chat"
+      icon="💬"
+      alert={chatUnread && filter !== "chat"}
+    />
+  );
 
   const modal =
     open && portalReady
@@ -1039,6 +1074,7 @@ const ActivityHistoryWithConnector = forwardRef<
                     icon="🔗"
                   />
                 ) : null}
+                {!chatTabLast ? chatFilterPill : null}
                 {filterCounts.booking_token > 0 ? (
                   <FilterPill
                     active={filter === "booking_token"}
@@ -1058,6 +1094,7 @@ const ActivityHistoryWithConnector = forwardRef<
                     icon="₹"
                   />
                 ) : null}
+                {chatTabLast ? chatFilterPill : null}
               </div>
 
               {filter === "call_log" && loadHubCalls && callLogHubView === "phone_call_log" ? (
@@ -1113,6 +1150,15 @@ const ActivityHistoryWithConnector = forwardRef<
                 </div>
               ) : null}
 
+              <div className={filter === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+                <LeadDiscussionChat
+                  leadId={leadId ?? ""}
+                  leadIdentifier={leadIdentifier}
+                  viewing={filter === "chat"}
+                  onUnreadChange={reportChatUnread}
+                />
+              </div>
+              {filter === "chat" ? null : (
               <div className="grid min-h-0 flex-1 lg:grid-cols-[1.1fr_0.9fr]">
                 <div className="flex min-h-0 flex-col border-b border-[#eef1f5] lg:border-b-0 lg:border-r">
                   <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2">
@@ -1541,6 +1587,7 @@ const ActivityHistoryWithConnector = forwardRef<
                   ) : null}
                 </div>
               </div>
+              )}
             </div>
           </>,
           document.body,
@@ -1675,6 +1722,17 @@ const ActivityHistoryWithConnector = forwardRef<
 
       {modal}
 
+      {!open ? (
+        <div className="hidden" aria-hidden>
+          <LeadDiscussionChat
+            leadId={leadId ?? ""}
+            leadIdentifier={leadIdentifier}
+            viewing={false}
+            onUnreadChange={reportChatUnread}
+          />
+        </div>
+      ) : null}
+
       <RecordingPlayerModal target={playerTarget} onClose={() => setPlayerTarget(null)} />
     </>
   );
@@ -1782,17 +1840,19 @@ function FilterPill({
   onClick,
   label,
   icon,
+  alert,
 }: {
   active: boolean;
   onClick: () => void;
   label: string;
   icon?: string;
+  alert?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold ${
+      className={`relative inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold ${
         active
           ? "border-[#bfdbfe] bg-[#eff6ff] text-[#2563eb]"
           : `border-[#e5e7eb] bg-white text-[#6b7280] ${V2_BTN_FILTER_PILL}`
@@ -1800,6 +1860,12 @@ function FilterPill({
     >
       {icon ? <span>{icon}</span> : null}
       {label}
+      {alert ? (
+        <span
+          className="absolute -right-0.5 -top-0.5 z-10 h-2.5 w-2.5 rounded-full bg-[#ef4444] ring-2 ring-white"
+          aria-hidden
+        />
+      ) : null}
     </button>
   );
 }

@@ -65,8 +65,7 @@ function saveDeletedIds(ids: Set<string>, username: string): void {
 
 function applyReadState(items: NotificationItem[], username: string): NotificationItem[] {
   const readIds = getReadIds(username);
-  if (readIds.size === 0) return items;
-  return items.map((n) => (readIds.has(n.id) ? { ...n, read: true } : n));
+  return items.map((n) => (n.read || readIds.has(n.id) ? { ...n, read: true } : n));
 }
 
 function applyDeletedState(items: NotificationItem[], username: string): NotificationItem[] {
@@ -227,7 +226,9 @@ export default function AppTopBar({
     setNotifications((prev) => {
       const updated = prev.map((n) => ({ ...n, read: true }));
       const readIds = getReadIds(username);
-      updated.forEach((n) => readIds.add(n.id));
+      updated.forEach((n) => {
+        readIds.add(n.id);
+      });
       saveReadIds(readIds, username);
       return updated;
     });
