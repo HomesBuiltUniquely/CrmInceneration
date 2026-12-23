@@ -239,14 +239,34 @@ export function canAccessClosedLeadHeaderActions(role: string): boolean {
   return r !== "ADMIN" && r !== "SALES_ADMIN";
 }
 
+/** Collapse Hub stage labels so "Exp & Design" and "Experience and Design" match. */
+function normalizeWonStageLabel(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Decision, Closed, or Experience & Design — not Lost, and not already Booking/Token Done. */
+export function isMarkAsWonMilestoneStage(stage: string): boolean {
+  const normalized = normalizeWonStageLabel(stage);
+  if (!normalized || normalized.includes("lost")) return false;
+  if (normalized === "decision" || normalized.startsWith("decision ")) return true;
+  if (normalized === "closed" || normalized.startsWith("closed ")) return true;
+  if (normalized.includes("experience") && normalized.includes("design")) return true;
+  if (normalized === "exp and design" || normalized.startsWith("exp and design")) return true;
+  return false;
+}
+
 /** Same stage gate as legacy header “Closed (Won)” quick action. */
 export function canShowClosedLeadQuickAction(lead: Pick<Lead, "stageBlock">): boolean {
-  const milestoneStage = (lead.stageBlock?.milestoneStage ?? "").trim().toLowerCase();
+  const milestoneStage = lead.stageBlock?.milestoneStage ?? "";
+  const legacyStage = lead.stageBlock?.stage ?? "";
   const allowedStage =
-    milestoneStage === "decision" ||
-    milestoneStage === "closed" ||
-    milestoneStage === "experience & design" ||
-    milestoneStage === "experience and design";
+    isMarkAsWonMilestoneStage(milestoneStage) || isMarkAsWonMilestoneStage(legacyStage);
   if (!allowedStage) return false;
   return !isClosedWonCustomerSubstage(lead.stageBlock?.milestoneSubStage ?? "");
 }
@@ -262,12 +282,10 @@ export function validateClosedLeadQuickAction(args: {
   if (isClosedWonCustomerSubstage(args.lead.stageBlock?.milestoneSubStage ?? "")) {
     return "This lead is already in Booking Done or Token Done.";
   }
-  const milestoneStage = (args.lead.stageBlock?.milestoneStage ?? "").trim().toLowerCase();
+  const milestoneStage = args.lead.stageBlock?.milestoneStage ?? "";
+  const legacyStage = args.lead.stageBlock?.stage ?? "";
   const allowedStage =
-    milestoneStage === "decision" ||
-    milestoneStage === "closed" ||
-    milestoneStage === "experience & design" ||
-    milestoneStage === "experience and design";
+    isMarkAsWonMilestoneStage(milestoneStage) || isMarkAsWonMilestoneStage(legacyStage);
   if (!allowedStage) {
     const stageLabel = (args.lead.stageBlock?.milestoneStage ?? "").trim() || "—";
     return `Closed (Won) is only available when the lead is in Decision, Closed, or Experience & Design stage. Current stage: ${stageLabel}.`;

@@ -1,5 +1,8 @@
 import type { DealRow } from "@/app/Components/BookingToken/types";
-import type { FinanceReviewStatus } from "@/app/Components/BookingToken/types";
+import type {
+  BookingTokenEditFlags,
+  FinanceReviewStatus,
+} from "@/app/Components/BookingToken/types";
 import {
   filesToPaymentProofJson,
   isPaymentMultipartParseError,
@@ -99,7 +102,7 @@ export type PaymentHistoryResponse = {
     financeRejectReason?: string | null;
     financePaymentHistoryId?: string | null;
   };
-};
+} & BookingTokenEditFlags;
 
 function parseApiError(text: string, fallback: string): string {
   try {

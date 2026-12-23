@@ -9,7 +9,9 @@ import {
   useState,
   type ChangeEvent,
   type DragEvent,
+  type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import type { DealRow } from "@/app/Components/BookingToken/types";
 import type { FinanceReviewStatus } from "@/app/Components/BookingToken/types";
 import {
@@ -108,6 +110,30 @@ import {
   validateSendPaymentForm,
   type SendPaymentFieldErrors,
 } from "./SendPayment";
+import {
+  canCorrectDealAmount,
+  canEditDealBookingDate,
+  canEditDealProof,
+  canEditDealQuote,
+  mergeBookingTokenEditFlags,
+  readBookingTokenEditFlags,
+} from "@/lib/booking-token-edit-permissions";
+import {
+  deleteDealPaymentProof,
+  notifyBookingTokenDealEdited,
+  replaceDealPaymentProof,
+} from "@/lib/booking-token-edit-api";
+import EditPencilButton from "./EditPencilButton";
+import CrmFullscreenOverlayModal, {
+  type OverlayOriginRect,
+} from "@/app/Components/Shared/CrmFullscreenOverlayModal";
+import NewLeadDetailApiClient from "@/app/Components/CrmLeadDetailsV2/NewLeadDetailApiClient";
+import { useGlobalNotifier } from "@/app/Components/Shared/GlobalNotifier";
+import { flushLeadDetailPendingSaves } from "@/lib/lead-detail-pending-flush";
+import { LEAD_DETAIL_OVERLAY_CLOSE_EVENT } from "@/lib/lead-detail-overlay-close";
+import EditBookingDateModal from "./EditBookingDateModal";
+import ChangeDealQuoteModal from "./ChangeDealQuoteModal";
+import CorrectPaymentAmountModal from "./CorrectPaymentAmountModal";
 
 export type BookingPaymentPanelMode = "view" | "pay";
 
@@ -141,9 +167,10 @@ function clampPanelPosition(
 function getTopAlignedPanelPosition(panelWidth: number, panelHeight: number) {
   return clampPanelPosition(
     (window.innerWidth - panelWidth) / 2,
-    16,
+    36,
     panelWidth,
     panelHeight,
+    36,
   );
 }
 
@@ -156,6 +183,21 @@ function getCenteredPanelPosition(panelWidth: number, panelHeight: number) {
     panelHeight,
     40,
   );
+}
+
+function estimatePanelPosition(mode: BookingPaymentPanelMode) {
+  const viewportH = window.visualViewport?.height ?? window.innerHeight;
+  const panelWidth =
+    mode === "pay"
+      ? Math.min(1120, window.innerWidth - 48)
+      : Math.min(920, window.innerWidth - 32);
+  const estimatedHeight = Math.min(
+    viewportH - (mode === "pay" ? 80 : 88),
+    mode === "pay" ? 640 : 520,
+  );
+  return mode === "pay"
+    ? getCenteredPanelPosition(panelWidth, estimatedHeight)
+    : getTopAlignedPanelPosition(panelWidth, estimatedHeight);
 }
 
 function formatHistoryDate(iso: string): string {
@@ -171,6 +213,7 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
   const [panelEntered, setPanelEntered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [panelPosition, setPanelPosition] = useState({ x: 0, y: 0 });
+  const [placedPanelKey, setPlacedPanelKey] = useState("");
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -203,6 +246,21 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
   const [rebindingQuote, setRebindingQuote] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<SendPaymentFieldErrors>({});
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const [editDateOpen, setEditDateOpen] = useState(false);
+  const [editQuoteOpen, setEditQuoteOpen] = useState(false);
+  const [correctAmountEntryId, setCorrectAmountEntryId] = useState<string | null>(null);
+  const [proofBusyId, setProofBusyId] = useState<string | null>(null);
+  const [proofDeleteTarget, setProofDeleteTarget] = useState<string | null>(null);
+  const [leadOverlay, setLeadOverlay] = useState<{
+    leadType: string;
+    leadId: string;
+    origin: OverlayOriginRect | null;
+  } | null>(null);
+  const { notifySuccess } = useGlobalNotifier();
+
+  useEffect(() => {
+    if (!open) setLeadOverlay(null);
+  }, [open]);
 
   useEffect(() => {
     setViewerRole(normalizeRole(window.localStorage.getItem(CRM_ROLE_STORAGE_KEY) ?? ""));
@@ -448,30 +506,24 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
 
   useLayoutEffect(() => {
     if (!open) return;
-    const viewportH = window.visualViewport?.height ?? window.innerHeight;
-    const panelWidth =
-      mode === "pay"
-        ? Math.min(1120, window.innerWidth - 48)
-        : Math.min(920, window.innerWidth - 32);
-    const estimatedHeight = Math.min(
-      viewportH - (mode === "pay" ? 80 : 24),
-      mode === "pay" ? 640 : 520,
-    );
-    setPanelPosition(
-      mode === "pay"
-        ? getCenteredPanelPosition(panelWidth, estimatedHeight)
-        : getTopAlignedPanelPosition(panelWidth, estimatedHeight),
-    );
+    setPanelPosition(estimatePanelPosition(mode));
     setPanelEntered(false);
   }, [open, mode, deal?.id]);
 
   useLayoutEffect(() => {
-    if (!open || !panelRef.current) return;
-    // Pay modal is fixed-size — do not re-center when proofs upload (jumped UI + broke × hit target)
-    if (mode === "pay") return;
-    const rect = panelRef.current.getBoundingClientRect();
-    setPanelPosition(getTopAlignedPanelPosition(rect.width, rect.height));
-  }, [open, mode, historyData, loading]);
+    if (!open || mode === "pay") return;
+    // offsetWidth ignores the open scale. getBoundingClientRect shrinks with
+    // scale(0.86), which parked the popup to the right until a later reload recentered it.
+    const placePanel = () => {
+      const node = panelRef.current;
+      const width = node?.offsetWidth || Math.min(920, window.innerWidth - 32);
+      const height = node?.offsetHeight || Math.min((window.visualViewport?.height ?? window.innerHeight) - 88, 520);
+      setPanelPosition(getTopAlignedPanelPosition(width, height));
+    };
+    placePanel();
+    window.addEventListener("resize", placePanel);
+    return () => window.removeEventListener("resize", placePanel);
+  }, [open, mode, deal?.id]);
 
   useEffect(() => {
     if (!open) return;
@@ -484,6 +536,8 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
   useEffect(() => {
     if (!open || mode === "pay") return;
     const onKeyDown = (event: KeyboardEvent) => {
+      // Lead overlay owns Escape while it is open.
+      if (leadOverlay) return;
       if (event.key === "Escape") handleClose();
     };
     window.addEventListener("keydown", onKeyDown);
@@ -544,6 +598,8 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
   }, [canUsePaymentLinks, deal, draftProofs, onClose]);
 
   const handleClose = useCallback(() => {
+    // Lead popup sits above this panel; closing it must not also close the deal.
+    if (leadOverlay) return;
     // Never trap the × behind linkBusy/rebinding — only block while a save is in flight
     if (submitting) return;
     if (discardConfirmOpen) return;
@@ -557,6 +613,7 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
     discardConfirmOpen,
     draftProofs.length,
     isPayFormDirty,
+    leadOverlay,
     submitting,
   ]);
 
@@ -1024,7 +1081,129 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
     }
   }, [deal, onUpdated, selectedEntry]);
 
+  /** List row + fresher payment-history flags; booking date follows Hub after edits. */
+  const editableDeal = useMemo(() => {
+    if (!deal) return null;
+    const merged = mergeBookingTokenEditFlags(
+      deal,
+      historyData
+        ? readBookingTokenEditFlags(historyData as unknown as Record<string, unknown>)
+        : null,
+    );
+    return historyData?.bookingDate ? { ...merged, bookingDate: historyData.bookingDate } : merged;
+  }, [deal, historyData]);
+
+  const handleDealEdited = useCallback(async () => {
+    if (!deal) return;
+    setEditDateOpen(false);
+    setEditQuoteOpen(false);
+    setCorrectAmountEntryId(null);
+    await loadHistory();
+    onUpdated?.();
+    notifyBookingTokenDealEdited({
+      recordId: deal.id,
+      leadType: deal.leadType,
+      leadId: String(deal.leadId),
+    });
+  }, [deal, loadHistory, onUpdated]);
+
+  const handleReplaceProof = useCallback(
+    async (proofId: string, file: File) => {
+      if (!deal) return;
+      const validationError = validatePaymentProofFile(file);
+      if (validationError) {
+        setError(validationError);
+        return;
+      }
+      setProofBusyId(proofId);
+      setError("");
+      try {
+        await replaceDealPaymentProof(deal.id, proofId, file);
+        await handleDealEdited();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Unable to replace payment proof.");
+      } finally {
+        setProofBusyId(null);
+      }
+    },
+    [deal, handleDealEdited],
+  );
+
+  const handleDeleteProof = useCallback(async () => {
+    if (!deal || !proofDeleteTarget) return;
+    setProofBusyId(proofDeleteTarget);
+    setError("");
+    try {
+      await deleteDealPaymentProof(deal.id, proofDeleteTarget);
+      setProofDeleteTarget(null);
+      await handleDealEdited();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to delete payment proof.");
+    } finally {
+      setProofBusyId(null);
+    }
+  }, [deal, handleDealEdited, proofDeleteTarget]);
+
+  // Place the panel before the first paint. Starting at 0,0 and then moving it
+  // made the popup appear on the left and slide into the center.
+  const placementKey = open && deal ? `${mode}:${deal.id}` : "";
+  if (placementKey && placedPanelKey !== placementKey && typeof window !== "undefined") {
+    setPlacedPanelKey(placementKey);
+    setPanelEntered(false);
+    setPanelPosition(estimatePanelPosition(mode));
+  } else if (!placementKey && placedPanelKey) {
+    setPlacedPanelKey("");
+  }
+
   if (!open || !deal || !summary) return null;
+
+  const canEditDate = canEditDealBookingDate(editableDeal);
+  const canEditQuote = canEditDealQuote(editableDeal);
+  const canCorrectAmount = canCorrectDealAmount(editableDeal);
+  const canEditProof = canEditDealProof(editableDeal);
+  const historyEditProps = {
+    canCorrectAmount,
+    canEditProof,
+    proofBusyId,
+    onCorrectAmount: (entryId: string) => setCorrectAmountEntryId(entryId),
+    onReplaceProof: (proofId: string, file: File) => void handleReplaceProof(proofId, file),
+    onDeleteProof: (proofId: string) => setProofDeleteTarget(proofId),
+  };
+  const editModals = (
+    <>
+      <EditBookingDateModal
+        open={editDateOpen}
+        deal={editableDeal}
+        onClose={() => setEditDateOpen(false)}
+        onSaved={() => void handleDealEdited()}
+      />
+      <ChangeDealQuoteModal
+        open={editQuoteOpen}
+        deal={editableDeal}
+        onClose={() => setEditQuoteOpen(false)}
+        onSaved={() => void handleDealEdited()}
+      />
+      <CorrectPaymentAmountModal
+        open={correctAmountEntryId != null}
+        deal={editableDeal}
+        initialEntryId={correctAmountEntryId}
+        onClose={() => setCorrectAmountEntryId(null)}
+        onSaved={() => void handleDealEdited()}
+      />
+      <AppConfirmModal
+        open={proofDeleteTarget != null}
+        title="Delete payment proof?"
+        message="This screenshot will be removed from the payment. The change is logged in lead activity."
+        confirmLabel="Delete proof"
+        danger
+        submitting={proofBusyId != null}
+        onClose={() => {
+          if (!proofBusyId) setProofDeleteTarget(null);
+        }}
+        onConfirm={() => void handleDeleteProof()}
+      />
+    </>
+  );
 
   const title =
     mode === "pay"
@@ -1153,6 +1332,7 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
             canRemove={canRemoveSelectedPayment}
             removing={removing}
             onRemove={() => setRemoveConfirmOpen(true)}
+            {...historyEditProps}
           />
         </div>
       </div>
@@ -1318,6 +1498,7 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
               canRemove={canRemoveSelectedPayment}
               removing={removing}
               onRemove={() => setRemoveConfirmOpen(true)}
+              {...historyEditProps}
             />
           </div>
         ) : quoteCompleteAfterRebind ? (
@@ -1341,8 +1522,13 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
     </div>
   );
 
+  // Portal to <body>: inside the page scroller, overflow clips the fixed layers and
+  // backdrop-filter cannot blur the table, so the strip under the popup stayed sharp.
+  const renderInBody = (node: ReactNode) =>
+    typeof document === "undefined" ? node : createPortal(node, document.body);
+
   if (mode === "pay") {
-    return (
+    return renderInBody(
       <>
         <SendPaymentModal
           open={open}
@@ -1352,7 +1538,7 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
           bookingRef={deal.asset}
           onClose={handleClose}
           panelRef={panelRef}
-          position={panelPosition}
+          position={placedPanelKey ? panelPosition : undefined}
           isDragging={isDragging}
           onDragStart={handleDragStart}
           onDragMove={handleDragMove}
@@ -1395,32 +1581,49 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
           onSave={handleCloseChoiceSave}
           onClear={clearFormAndClose}
         />
-      </>
+        {editModals}
+      </>,
     );
   }
 
-  return (
+  return renderInBody(
     <>
       <div
-        className={`fixed inset-0 z-[90] bg-black/25 backdrop-blur-[2px] transition-opacity duration-300 ${
+        className={`fixed inset-0 z-[90] bg-slate-900/35 backdrop-blur-[8px] transition-opacity duration-300 ${
           panelEntered ? "opacity-100" : "opacity-0"
         }`}
+        style={{
+          top: 0,
+          right: 0,
+          bottom: 0,
+          left: 0,
+          width: "100vw",
+          height: "100dvh",
+          WebkitBackdropFilter: "blur(8px)",
+          backdropFilter: "blur(8px)",
+        }}
         onClick={handleClose}
         aria-hidden="true"
       />
 
       <div
         ref={panelRef}
-        className={`fixed z-[95] flex max-h-[calc(100vh-2rem)] w-[min(920px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-[#E3E8EE] bg-white shadow-2xl transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        className={`fixed z-[95] flex max-h-[calc(100vh-5.5rem)] w-[min(920px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-[#E3E8EE] bg-white shadow-2xl ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          isDragging ? "transition-none" : "transition-[opacity,transform] duration-300"
+        } ${
           panelEntered ? "scale-100 opacity-100" : "scale-[0.86] opacity-0"
         }`}
-        style={{ left: panelPosition.x, top: panelPosition.y }}
+        style={{
+          left: panelPosition.x,
+          top: panelPosition.y,
+          visibility: placedPanelKey ? "visible" : "hidden",
+        }}
         role="dialog"
         aria-modal="true"
         aria-label={title}
       >
         <div
-          className={`flex items-center justify-between border-b border-[#E3E8EE] px-5 py-4 select-none touch-none ${
+          className={`flex items-center justify-between gap-3 border-b border-[#E3E8EE] px-4 py-2 select-none touch-none ${
             isDragging ? "cursor-grabbing" : "cursor-grab"
           }`}
           onPointerDown={handleDragStart}
@@ -1428,39 +1631,73 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
           onPointerUp={handleDragEnd}
           onPointerCancel={handleDragEnd}
         >
-          <div className="min-w-0">
-            <div className="flex items-center gap-3">
-              <span
-                className={`inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-[22px] font-bold ${
-                  isCancelView
-                    ? "bg-red-50 text-red-600"
-                    : "bg-[#E7F6EF] text-[#047857]"
-                }`}
-              >
-                {isCancelView ? "✕" : "₹"}
-              </span>
-              <div className="min-w-0">
-                <h2 className="text-[18px] font-bold tracking-tight text-[#0F172A]">
-                  {title}
-                </h2>
-                <p className="mt-0.5 truncate text-[13px] text-[#5B6778]">
-                  {`${deal.customer} · ${deal.asset}`}
-                </p>
-              </div>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[15px] font-bold ${
+                isCancelView
+                  ? "bg-red-50 text-red-600"
+                  : "bg-[#E7F6EF] text-[#047857]"
+              }`}
+            >
+              {isCancelView ? "✕" : "₹"}
+            </span>
+            <div className="min-w-0 leading-tight">
+              <h2 className="text-[14px] font-bold tracking-tight text-[#0F172A]">
+                {title}
+              </h2>
+              <p className="mt-0.5 truncate text-[11px] text-[#5B6778]">
+                {`${deal.customer} · ${deal.asset}`}
+              </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleClose}
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#E3E8EE] bg-white text-[22px] leading-none text-[#5B6778] transition hover:bg-[#F7F9FA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#047857]/40"
-            aria-label="Close payment panel"
-          >
-            ×
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {isCrmLeadType(deal.leadType) && deal.leadId ? (
+              <button
+                type="button"
+                onClick={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setLeadOverlay({
+                    leadType: deal.leadType,
+                    leadId: String(deal.leadId),
+                    origin: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+                  });
+                }}
+                className="bt-open-lead-btn"
+                title="Open"
+                aria-label="Open"
+              >
+                <svg
+                  className="bt-open-lead-icon"
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden
+                >
+                  <path d="M14 4h6v6" />
+                  <path d="M20 4l-9 9" />
+                  <path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+                </svg>
+                <span>Open</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={handleClose}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#E3E8EE] bg-white text-[18px] leading-none text-[#5B6778] transition hover:rotate-90 hover:border-red-200 hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#047857]/40"
+              aria-label="Close payment panel"
+            >
+              ×
+            </button>
+          </div>
         </div>
 
         {isRichDetailView ? (
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-8 pt-5">
             <div className="space-y-5">
               {isCancelView ? (
                 <section>
@@ -1498,9 +1735,13 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
                   />
                   <SummaryCard
                     label="Booking date"
-                    value={formatBookingDateDisplay(deal.bookingDate)}
+                    value={formatBookingDateDisplay(editableDeal?.bookingDate)}
+                    onEdit={canEditDate ? () => setEditDateOpen(true) : undefined}
+                    editLabel="Change booking date"
                   />
                   <SummaryCard
+                    onEdit={canEditQuote ? () => setEditQuoteOpen(true) : undefined}
+                    editLabel="Change quote"
                     label={
                       deal.listingType === "booking"
                         ? "Booking Amount"
@@ -1521,7 +1762,13 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
                     )}
                   />
                   <SummaryCard label="10% target" value={formatQuoteAmount(summary.tenPercentAmount)} />
-                  <SummaryCard label="Amount paid" value={formatQuoteAmount(summary.amountReceived)} highlight />
+                  <SummaryCard
+                    label="Amount paid"
+                    value={formatQuoteAmount(summary.amountReceived)}
+                    highlight
+                    onEdit={canCorrectAmount ? () => setCorrectAmountEntryId("") : undefined}
+                    editLabel="Correct payment amount"
+                  />
                   {summary.remainingAmount > 0 ? (
                     <SummaryCard
                       label="Remaining (10%)"
@@ -1583,7 +1830,35 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
         }}
         onConfirm={() => void handleRemovePayment()}
       />
-    </>
+      {editModals}
+      {/* Same lead popup as Meeting Management — zooms out of the button, closes back to this deal. */}
+      <CrmFullscreenOverlayModal
+        open={Boolean(leadOverlay)}
+        onClose={() => setLeadOverlay(null)}
+        onBeforeClose={async () => {
+          const labels = await flushLeadDetailPendingSaves();
+          if (labels.length > 0) {
+            notifySuccess(`Auto-saved fields you forgot to save: ${labels.join(", ")}`, 5500);
+          }
+        }}
+        title="Lead details"
+        hideHeader
+        closeOnBackdrop
+        closeEventName={LEAD_DETAIL_OVERLAY_CLOSE_EVENT}
+        originRect={leadOverlay?.origin}
+        zOverlay={120}
+        zPanel={125}
+      >
+        {leadOverlay ? (
+          <NewLeadDetailApiClient
+            key={`${leadOverlay.leadType}-${leadOverlay.leadId}`}
+            leadType={leadOverlay.leadType}
+            leadId={leadOverlay.leadId}
+            isPopupMode
+          />
+        ) : null}
+      </CrmFullscreenOverlayModal>
+    </>,
   );
 }
 
@@ -1733,12 +2008,16 @@ function SummaryCard({
   highlight = false,
   tone,
   levelTone,
+  onEdit,
+  editLabel,
 }: {
   label: string;
   value: string;
   highlight?: boolean;
   tone?: FinanceReviewStatus;
   levelTone?: DealLevelTone;
+  onEdit?: () => void;
+  editLabel?: string;
 }) {
   const toneClass =
     levelTone === "booking"
@@ -1773,7 +2052,10 @@ function SummaryCard({
 
   return (
     <div className={`rounded-lg border px-3 py-2.5 ${toneClass}`}>
-      <p className="text-[10px] font-bold uppercase tracking-wide text-[#9ca3af]">{label}</p>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[10px] font-bold uppercase tracking-wide text-[#9ca3af]">{label}</p>
+        {onEdit && editLabel ? <EditPencilButton label={editLabel} onClick={onEdit} visible /> : null}
+      </div>
       <p className={`mt-1 text-[15px] font-bold ${valueClass}`}>{value}</p>
     </div>
   );
@@ -1853,22 +2135,81 @@ function CancellationDetailsGrid({
   );
 }
 
+function ProofEditControls({
+  proofId,
+  busy,
+  onReplace,
+  onDelete,
+}: {
+  proofId: string;
+  busy: boolean;
+  onReplace: (proofId: string, file: File) => void;
+  onDelete: (proofId: string) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  return (
+    <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*,application/pdf"
+        className="hidden"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) onReplace(proofId, file);
+        }}
+      />
+      <EditPencilButton
+        label="Replace proof"
+        icon="replace"
+        visible
+        disabled={busy}
+        onClick={() => inputRef.current?.click()}
+      />
+      <EditPencilButton
+        label="Delete proof"
+        variant="danger"
+        visible
+        disabled={busy}
+        onClick={() => onDelete(proofId)}
+      />
+    </div>
+  );
+}
+
 function HistoryDetailSection({
   deal,
   entry,
   canRemove = false,
   removing = false,
   onRemove,
+  canCorrectAmount = false,
+  canEditProof = false,
+  proofBusyId = null,
+  onCorrectAmount,
+  onReplaceProof,
+  onDeleteProof,
 }: {
   deal: DealRow;
   entry: PaymentHistoryEntry | null;
   canRemove?: boolean;
   removing?: boolean;
   onRemove?: () => void;
+  canCorrectAmount?: boolean;
+  canEditProof?: boolean;
+  proofBusyId?: string | null;
+  onCorrectAmount?: (entryId: string) => void;
+  onReplaceProof?: (proofId: string, file: File) => void;
+  onDeleteProof?: (proofId: string) => void;
 }) {
   if (!entry) {
     return <p className="text-sm text-[#6b7280]">Select a payment from the list.</p>;
   }
+
+  const isOnline = isEasebuzzPayment(entry);
+  const showAmountEdit = canCorrectAmount && !isOnline && onCorrectAmount;
+  const showProofEdit = canEditProof && !isOnline && onReplaceProof && onDeleteProof;
 
   return (
     <div>
@@ -1885,14 +2226,23 @@ function HistoryDetailSection({
           </button>
         ) : null}
       </div>
-      <p className="mt-2 text-[14px] font-bold text-[#111827]">
-        {formatQuoteAmount(entry.amount)} received
-        {entry.paymentKind ? (
-          <span className="ml-1 text-[12px] font-semibold text-[#059669]">
-            · {formatPaymentKind(entry.paymentKind)}
-          </span>
+      <div className="mt-2 flex items-center gap-2">
+        <p className="text-[14px] font-bold text-[#111827]">
+          {formatQuoteAmount(entry.amount)} received
+          {entry.paymentKind ? (
+            <span className="ml-1 text-[12px] font-semibold text-[#059669]">
+              · {formatPaymentKind(entry.paymentKind)}
+            </span>
+          ) : null}
+        </p>
+        {showAmountEdit ? (
+          <EditPencilButton
+            label="Correct this amount"
+            visible
+            onClick={() => onCorrectAmount(entry.id)}
+          />
         ) : null}
-      </p>
+      </div>
       <p className="mt-1 text-[12px] text-[#6b7280]">
         {formatHistoryDate(entry.createdAt)}
         {paymentHistoryMetaLine(entry) ? ` · ${paymentHistoryMetaLine(entry)}` : ""}
@@ -1933,13 +2283,25 @@ function HistoryDetailSection({
         ) : (
           <div className="mt-2 grid grid-cols-2 gap-2">
             {entry.proofs.map((proof) => (
-              <PaymentProofThumbnail
+              <div
                 key={proof.id}
-                recordId={deal.id}
-                proofId={proof.id}
-                fileName={proof.originalFileName}
-                mimeType={proof.mimeType}
-              />
+                className={`relative transition-opacity ${proofBusyId === proof.id ? "opacity-50" : ""}`}
+              >
+                <PaymentProofThumbnail
+                  recordId={deal.id}
+                  proofId={proof.id}
+                  fileName={proof.originalFileName}
+                  mimeType={proof.mimeType}
+                />
+                {showProofEdit ? (
+                  <ProofEditControls
+                    proofId={proof.id}
+                    busy={proofBusyId != null}
+                    onReplace={onReplaceProof}
+                    onDelete={onDeleteProof}
+                  />
+                ) : null}
+              </div>
             ))}
           </div>
         )}

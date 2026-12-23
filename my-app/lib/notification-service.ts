@@ -1,6 +1,7 @@
 "use client";
 
 import type { NotificationItem } from "@/app/Components/Notification/Notify";
+import { withoutLeadChatMentionBellNotifications } from "@/lib/lead-chat/exclude-mention-notifications";
 import { CRM_LOGIN_USERNAME_KEY, normalizeRole } from "@/lib/auth/api";
 import { applyNotificationRbacFilter } from "@/lib/notification-rbac-filter";
 
@@ -899,6 +900,7 @@ export async function loadNotifications(
   const leadNotifications = filteredLeads.map((item, i) => mapRawLeadItem(item as RawLeadItem, i));
 
   all.push(...bookingNotifications, ...leadNotifications);
+
   console.log(
     `${LOG_PREFIX} Added booking: ${bookingNotifications.length}, leads: ${leadNotifications.length} (after RBAC)`,
   );
@@ -914,6 +916,14 @@ export async function loadNotifications(
   if (all.length !== deduped.length) {
     console.log(`${LOG_PREFIX}  Deduplicated: ${all.length} → ${deduped.length} (${all.length - deduped.length} duplicates removed)`);
   }
+
+  const dedupedWithoutMentions = withoutLeadChatMentionBellNotifications(deduped);
+  if (dedupedWithoutMentions.length !== deduped.length) {
+    console.log(
+      `${LOG_PREFIX}  Excluded lead-chat mention bells: ${deduped.length} → ${dedupedWithoutMentions.length}`,
+    );
+  }
+
 // ── Step 6: Remove notifications older than 32 days ──────────────────────────
 // Filter based on lead creation date (createdAt from the lead record), not the
 // notification timestamp. This ensures a consistent 32-day window from when the
@@ -923,7 +933,7 @@ const now = new Date();
 const thirtyDaysAgo = new Date(now);
 thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 32);
 
-const activeNotifications = deduped.filter((notification) => {
+const activeNotifications = dedupedWithoutMentions.filter((notification) => {
   // We use notification.timestamp which is set from the lead's createdAt field
   // (see mapRawItem and mapRawBookingItem for meeting and booking items,
   // and mapRawLeadItem for lead items)
@@ -951,7 +961,7 @@ const activeNotifications = deduped.filter((notification) => {
 });
 
 console.log(
-  `${LOG_PREFIX} 32-day expiry filter: ${deduped.length} → ${activeNotifications.length} (cutoff: ${thirtyDaysAgo.toISOString()})`
+  `${LOG_PREFIX} 32-day expiry filter: ${dedupedWithoutMentions.length} → ${activeNotifications.length} (cutoff: ${thirtyDaysAgo.toISOString()})`
 );
 
 // ── Step 7: Sort newest-first ───────────────────────────────────────────────

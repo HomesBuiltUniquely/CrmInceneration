@@ -107,6 +107,8 @@ export type DealRow = {
   financeReviewAt?: string | null;
   financeReviewBy?: string | null;
   financeRejectReason?: string | null;
+  /** PENDING when Convert succeeded in CRM but Design Module has not accepted it yet. */
+  designSyncStatus?: string | null;
   submittedByName?: string | null;
   submittedByRole?: string | null;
   cancellationApprovalStatus?: CancellationApprovalStatus;
@@ -122,6 +124,22 @@ export type DealRow = {
   canApproveCancellation?: boolean;
   canRestoreBookingTokenCancellation?: boolean;
   canResubmitBookingTokenCancellation?: boolean;
+} & BookingTokenEditFlags;
+
+/** Hub edit flags on deal GET + list row. Show edit UI only when the flag is `true`. */
+export type BookingTokenEditFlags = {
+  canEditBookingDate?: boolean;
+  canBackdateBeyondOneDay?: boolean;
+  /** `YYYY-MM-DD`; `null` for Super Admin (no lower bound). */
+  minSelectableDate?: string | null;
+  /** `YYYY-MM-DD` — today IST. */
+  maxSelectableDate?: string | null;
+  canEditQuote?: boolean;
+  canCorrectAmount?: boolean;
+  canEditProof?: boolean;
+  /** Any payment `source === "EASEBUZZ"` — amount / quote / proof frozen. */
+  easebuzzLocked?: boolean;
+  converted?: boolean;
 };
 
 export type LedgerItem = {
