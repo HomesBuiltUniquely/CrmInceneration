@@ -1,4 +1,4 @@
-﻿import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { BASE_URL } from "@/lib/base-url";
 import { normalizeRole } from "@/lib/auth/api";
 import { upstreamAuthHeaders } from "@/lib/crm-proxy-auth";
@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
     if (role) url.searchParams.set("role", role);
     if (username) url.searchParams.set("username", username);
     url.searchParams.set("scope", scopeForRole(role));
-    for (const key of ["from", "to", "page", "pageSize", "search"] as const) {
+    for (const key of ["from", "to", "page", "pageSize", "search", "appointmentId"] as const) {
       const value = (req.nextUrl.searchParams.get(key) ?? "").trim();
       if (value) url.searchParams.set(key, value);
     }

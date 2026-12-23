@@ -51,6 +51,23 @@ function buildTitle(row: CrmInboxRow): string {
       : `Meeting ${verb} — ${lead}`;
   }
   if (type === "BOOKING" || type === "PAYMENT") {
+    if (action === "BOOKING_DONE") {
+      const by = String(p.submitted_by ?? p.submittedBy ?? assignee).trim();
+      return by ? `Booking Done — ${lead} (${by})` : `Booking Done — ${lead}`;
+    }
+    if (action === "TOKEN_RECEIVED") {
+      return `Token received — ${lead}`;
+    }
+    if (action === "BOOKING_CONFIRMED") {
+      return `Booking confirmed — ${lead}`;
+    }
+    if (action === "PUNCH") {
+      const tokenM = String(p.token_month ?? "").trim();
+      const bookM = String(p.booking_month ?? "").trim();
+      const range =
+        tokenM && bookM ? `${tokenM} → ${bookM}` : tokenM || bookM || "";
+      return range ? `Punch booking — ${lead} (${range})` : `Punch booking — ${lead}`;
+    }
     const pt = String(p.payment_type ?? p.paymentType ?? "payment");
     return `Booking update — ${lead} (${pt})`;
   }
@@ -60,6 +77,14 @@ function buildTitle(row: CrmInboxRow): string {
 function buildDescription(row: CrmInboxRow): string | undefined {
   const p = row.payload ?? {};
   const parts: string[] = [];
+  const amount = p.amount;
+  if (amount !== undefined && amount !== null && String(amount).trim() !== "") {
+    parts.push(`₹${amount}`);
+  }
+  const rem = p.remaining_amount ?? p.remainingAmount;
+  if (rem !== undefined && rem !== null && String(rem).trim() !== "") {
+    parts.push(`remaining ${rem}`);
+  }
   const md = String(p.meeting_date ?? p.meetingDate ?? "").trim();
   const slot = String(p.slot ?? "").trim();
   if (md) parts.push(md);
@@ -79,6 +104,8 @@ export function mapInboxRowToNotificationItem(row: CrmInboxRow): NotificationIte
   const id = String(row.id);
   const leadIdentifier = (row.lead_identifier ?? "").trim() || undefined;
   const read = row.read_at != null && row.read_at !== "";
+  const payload =
+    row.payload && typeof row.payload === "object" ? { ...row.payload } : undefined;
   return {
     id,
     title: buildTitle(row),
@@ -87,6 +114,11 @@ export function mapInboxRowToNotificationItem(row: CrmInboxRow): NotificationIte
     read,
     tag: tagFromRow(row),
     ...(leadIdentifier ? { leadIdentifier } : {}),
+    inbox: {
+      notificationType: row.notification_type,
+      notificationAction: row.notification_action,
+      ...(payload ? { payload } : {}),
+    },
   };
 }
 

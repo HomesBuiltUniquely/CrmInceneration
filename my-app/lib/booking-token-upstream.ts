@@ -16,6 +16,10 @@ export function bookingTokenCancelResubmitUpstreamUrl(recordId: string): string 
   return `${BASE_URL}/v1/booking-token/deals/${encodeURIComponent(recordId)}/cancel/resubmit`;
 }
 
+export function bookingTokenDealUpstreamUrl(recordId: string): string {
+  return `${BASE_URL}/v1/booking-token/deals/${encodeURIComponent(recordId)}`;
+}
+
 export function bookingTokenConvertUpstreamCandidates(recordId: string): string[] {
   const id = encodeURIComponent(recordId);
   return [

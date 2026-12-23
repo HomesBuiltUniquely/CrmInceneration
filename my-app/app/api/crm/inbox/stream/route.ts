@@ -7,7 +7,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * SSE fallback: periodic inbox ping so the bell can refresh without WebSocket on the edge.
+ * @deprecated Prefer WebSocket via {@link ../../../lib/crm-inbox-ws} + `/api/crm/inbox/ws-ticket`.
+ * Legacy SSE fallback: periodic inbox count poll.
  */
 export async function GET(req: NextRequest) {
   const viewer = await resolveCrmAuthViewer(req);

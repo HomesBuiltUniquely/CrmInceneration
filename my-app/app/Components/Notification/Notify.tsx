@@ -2,6 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
+import { categorizeNotifications } from "@/lib/crm-notification-categories";
+import {
+  canNavigateFromNotification,
+  navigationTitleForItem,
+} from "@/lib/crm-notification-navigation";
 
 function BellIcon({ className }: { className?: string }) {
   return (
@@ -55,6 +60,12 @@ function ReceiptIcon({ className }: { className?: string }) {
   );
 }
 
+export type CrmInboxNotificationMeta = {
+  notificationType?: string;
+  notificationAction?: string;
+  payload?: Record<string, unknown>;
+};
+
 export type NotificationItem = {
   id: string;
   title: string;
@@ -64,6 +75,8 @@ export type NotificationItem = {
   tag?: string;
   /** Lead identifier (e.g. "AL-A77LRS30RU") used for click-to-navigate. Present on all notification types that belong to a lead. */
   leadIdentifier?: string;
+  /** Inbox V2 metadata for routing and categorization. */
+  inbox?: CrmInboxNotificationMeta;
 };
 
 type Props = {
@@ -209,25 +222,6 @@ function groupNotificationsByDate(items: NotificationItem[]): DateGroup[] {
     }
     return { key, label, items: map.get(key) ?? [] };
   });
-}
-
-function categorizeNotifications(items: NotificationItem[]) {
-  const leads: NotificationItem[] = [];
-  const meetings: NotificationItem[] = [];
-  const bookings: NotificationItem[] = [];
-
-  items.forEach((item) => {
-    const tag = item.tag || "";
-    if (tag === "Lead") {
-      leads.push(item);
-    } else if (tag === "Booking") {
-      bookings.push(item);
-    } else if (["Scheduled", "Rescheduled", "Cancellation", "Success"].includes(tag)) {
-      meetings.push(item);
-    }
-  });
-
-  return { leads, meetings, bookings };
 }
 
 function getBadgeStyle(tag?: string): {
@@ -394,9 +388,8 @@ export default function Notify({
 
   const handleClick = (id: string) => {
     onNotificationClick?.(id);
-    // If the notification belongs to a lead, close the panel and trigger navigation.
     const item = notifications.find((n) => n.id === id);
-    if (item?.leadIdentifier) {
+    if (item && canNavigateFromNotification(item)) {
       setOpen(false);
       onNotificationNavigate?.(item);
     }
@@ -681,6 +674,8 @@ export default function Notify({
                             const rowIndex = visibleRowIndex;
                             visibleRowIndex += 1;
                             const badgeStyle = getBadgeStyle(item.tag);
+                            const navigable = canNavigateFromNotification(item);
+                            const navTitle = navigationTitleForItem(item);
                             return (
                               <li
                                 key={item.id}
@@ -692,8 +687,10 @@ export default function Notify({
                                 <button
                                   type="button"
                                   onClick={() => handleClick(item.id)}
+                                  title={navTitle ?? item.title}
                                   className={cn(
                                     "group flex w-full gap-3 border-b border-slate-100 px-4 py-2.5 text-left transition-all duration-150 last:border-b-0",
+                                    navigable && "cursor-pointer",
                                     !item.read
                                       ? "bg-blue-50/40 hover:bg-blue-50/60"
                                       : "hover:bg-slate-50",
