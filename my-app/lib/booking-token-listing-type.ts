@@ -13,8 +13,9 @@ function hubBookingStatus(deal: { bookingStatus: string }): string {
 }
 
 /**
- * Booking tab only when `bookingStatus === confirmed` (after Convert or full-10% handoff).
- * Pay completing 10% stays on Token tab until Convert.
+ * Hub `listingType` is the source of truth: Convert moves a deal to booking even with
+ * 9.9% buffer remaining; full 10% paid without Convert stays token.
+ * Never derive from `remainingAmount` / `paymentKind`.
  */
 export function resolveListingType(deal: {
   bookingStatus: string;
@@ -28,7 +29,11 @@ export function resolveListingType(deal: {
   if (fromHub === "cancel" || isCancelledBookingStatus(deal.bookingStatus)) {
     return "cancel";
   }
+  if (fromHub === "booking" || fromHub === "token") {
+    return fromHub;
+  }
 
+  // Legacy rows without listingType.
   if (status === "confirmed") {
     return "booking";
   }

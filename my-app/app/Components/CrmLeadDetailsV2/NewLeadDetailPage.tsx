@@ -29,7 +29,6 @@ import ActivityHistoryWithConnector, {
 } from "./ActivityHistoryWithConnector";
 import LeadPaymentLinkBanner from "./LeadPaymentLinkBanner";
 import LeadPaymentLinkStatusChip from "./LeadPaymentLinkStatusChip";
-import TokenBookingRecognitionSection from "./TokenBookingRecognitionSection";
 import DealControlSidebar, {
   type DealControlSectionId,
 } from "./DealControlSidebar";
@@ -39,7 +38,6 @@ import {
   canUsePaymentLinkIntegration,
   canViewCustomerQuoteOpenCount,
   canViewCustomerQuoteVersionsSent,
-  isPresalesRole,
 } from "@/lib/roleUtils";
 import ScopeOfWorkCompletenessCard from "./ScopeOfWorkCompletenessCard";
 import {
@@ -308,14 +306,6 @@ export default function NewLeadDetailPage({
                     }
                     return null;
                   })}
-                  {isCrmLeadType(leadType) && !isPresalesRole(viewerRoleKey) ? (
-                    <div id="deal-token-booking-dates" className="scroll-mt-24">
-                      <TokenBookingRecognitionSection
-                        leadType={leadType}
-                        leadId={leadId}
-                      />
-                    </div>
-                  ) : null}
                 </section>
               </div>
           </section>

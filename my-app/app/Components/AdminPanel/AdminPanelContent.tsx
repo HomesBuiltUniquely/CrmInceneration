@@ -36,6 +36,8 @@ import {
 } from "@/lib/presales-access-api";
 import { useGlobalNotifier } from "../Shared/GlobalNotifier";
 import SalesTargetSection from "./SalesTargetSection";
+import PeopleSection from "./PeopleSection";
+import { userEmploymentApi, type EmploymentAccess } from "@/lib/user-employment-api";
 import RenovationLeadLimitDashboard from "./RenovationLeadLimitDashboard";
 import {
   isManagerStatusToggleRole,
@@ -1641,207 +1643,6 @@ function BranchTransferSection() {
   );
 }
 
-// ─── SECTION 4 : All Users Management ────────────────────────────────────────
-const ALL_ROLES = [
-  "All",
-  "Sales Admin",
-  "Sales Manager",
-  "Sales Executive",
-  "Presales Manager",
-  "Presales Executive",
-  "Territory Design Manager",
-  "Design Manager",
-  "Designer",
-  "Manager",
-];
-
-const ALL_ROLE_TO_API: Record<string, string> = {
-  "Sales Admin": "SALES_ADMIN",
-  "Sales Manager": "SALES_MANAGER",
-  "Sales Executive": "SALES_EXECUTIVE",
-  "Presales Manager": "PRESALES_MANAGER",
-  "Presales Executive": "PRESALES_EXECUTIVE",
-  "Territory Design Manager": "TERRITORY_DESIGN_MANAGER",
-  "Design Manager": "DESIGN_MANAGER",
-  Designer: "DESIGNER",
-  Manager: "MANAGER",
-};
-
-interface User {
-  id: number;
-  username: string;
-  email: string;
-  name: string;
-  phone: string;
-  role: string;
-  branch: string;
-  managerId: string;
-  status: boolean;
-}
-
-function AllUsersSection() {
-  const [viewerRole, setViewerRole] = useState("");
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const role = window.localStorage.getItem(CRM_ROLE_STORAGE_KEY) ?? "";
-    setViewerRole(normalizeRole(role));
-  }, []);
-  const [roleFilter, setRoleFilter] = useState<string>("All");
-  const [users, setUsers] = useState<User[]>([]);
-
-  useEffect(() => {
-    if (viewerRole !== "SUPER_ADMIN") return;
-    let cancelled = false;
-    void Promise.all([
-      adminPanelApi.listAllUsers(),
-      adminPanelApi.branchTransferUsers().catch(() => [] as Array<Record<string, unknown>>),
-      adminPanelApi.listUsersByRole("PRESALES_EXECUTIVE").catch(() => [] as Array<Record<string, unknown>>),
-      adminPanelApi.listUsersByRole("PRE_SALES").catch(() => [] as Array<Record<string, unknown>>),
-    ])
-      .then(([rows, transferList, presalesExecRows, preSalesRows]) => {
-        if (cancelled) return;
-        const mergedRows = [...rows, ...presalesExecRows, ...preSalesRows];
-        const dedupedRows = Array.from(
-          new Map(mergedRows.map((u, idx) => [Number(u.id ?? idx + 1), u])).values(),
-        );
-        const branchById = new Map<number, string>();
-        for (const bu of transferList) {
-          const bid = Number(bu.id);
-          const br = bu.branch;
-          if (typeof br === "string" && br.trim()) branchById.set(bid, br.trim());
-        }
-        const normalized = dedupedRows.map((u, idx) => {
-          const id = Number(u.id ?? idx + 1);
-          const direct = typeof u.branch === "string" ? u.branch.trim() : "";
-          const merged = direct || branchById.get(id) || "";
-          return {
-            id,
-            username: String(u.username ?? ""),
-            email: String(u.email ?? ""),
-            name: String(u.fullName ?? u.name ?? ""),
-            phone: String(u.phone ?? ""),
-            role: normalizedUserRole(u),
-            branch: merged || "—",
-            managerId: String(u.managerId ?? "N/A"),
-            status: Boolean(u.active ?? true),
-          };
-        });
-        setUsers(normalized);
-      })
-      .catch(() => {
-        if (!cancelled) setUsers([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [viewerRole]);
-
-  const filteredUsers =
-    roleFilter === "All"
-      ? users
-      : users.filter((u) => u.role === (ALL_ROLE_TO_API[roleFilter] ?? roleFilter));
-  return (
-    <Card>
-      <SectionTitle icon="🏢">All Users Management</SectionTitle>
-      {viewerRole !== "SUPER_ADMIN" ? (
-        <p style={{ fontSize: 12, color: C.muted, marginBottom: 0 }}>
-          All users listing is available only for Super Admin.
-        </p>
-      ) : null}
-      {viewerRole === "SUPER_ADMIN" ? (
-        <>
-      <p style={{ fontSize: 12, color: C.muted, marginBottom: 16 }}>
-        Branch may be omitted for some roles in <code>/all-users</code>; when the same user appears in branch
-        transfer eligibility, we show that branch here.
-      </p>
-      {/* filters */}
-      <div
-        style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 20 }}
-      >
-        {ALL_ROLES.map((r) => (
-          <FilterBtn
-            key={r}
-            label={r}
-            active={roleFilter === r}
-            onClick={() => setRoleFilter(r)}
-          />
-        ))}
-      </div>
-      <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse" }}>
-          <TableHead
-            cols={[
-              "ID",
-              "Username",
-              "Email",
-              "Name",
-              "Phone",
-              "Role",
-              "Branch",
-              "Manager ID",
-              "Status",
-            ]}
-          />
-          <tbody>
-            {filteredUsers.length === 0 ? (
-              <tr>
-                <td colSpan={9} style={{ padding: 24, textAlign: "center", color: C.muted }}>
-                  No users loaded. Check login token and admin API access.
-                </td>
-              </tr>
-            ) : (
-              filteredUsers.map((u, i) => (
-                <tr
-                  key={u.id}
-                  style={{
-                    background: i % 2 === 0 ? C.card : C.surface,
-                  }}
-                >
-                  <td style={{ padding: "12px 14px", fontSize: 14 }}>{u.id}</td>
-                  <td
-                    style={{
-                      padding: "12px 14px",
-                      fontSize: 14,
-                      fontWeight: 600,
-                    }}
-                  >
-                    {u.username}
-                  </td>
-                  <td
-                    style={{ padding: "12px 14px", fontSize: 14, color: C.muted }}
-                  >
-                    {u.email}
-                  </td>
-                  <td style={{ padding: "12px 14px", fontSize: 14 }}>{u.name}</td>
-                  <td style={{ padding: "12px 14px", fontSize: 14 }}>
-                    {u.phone}
-                  </td>
-                  <td style={{ padding: "12px 14px" }}>
-                    <Badge>{u.role}</Badge>
-                  </td>
-                  <td style={{ padding: "12px 14px", fontSize: 14 }}>
-                    {u.branch}
-                  </td>
-                  <td
-                    style={{ padding: "12px 14px", fontSize: 14, color: C.muted }}
-                  >
-                    {u.managerId}
-                  </td>
-                  <td style={{ padding: "12px 14px" }}>
-                    <StatusPill active={u.status} />
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-        </>
-      ) : null}
-    </Card>
-  );
-}
-
 // ─── SECTION 5 : Sales Executives Management ─────────────────────────────────
 interface SalesExecutive {
   id: number;
@@ -1854,183 +1655,6 @@ interface SalesExecutive {
   managerId: number;
   role: string;
   status: boolean;
-}
-
-interface ManagerRow {
-  id: number;
-  username: string;
-  email: string;
-  role: string;
-  branch: string;
-  managerId: number;
-  managerLabel: string;
-  status: boolean;
-}
-
-function ManagersSection() {
-  const [rows, setRows] = useState<ManagerRow[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [toggleBusyId, setToggleBusyId] = useState<number | null>(null);
-  const [viewerRole, setViewerRole] = useState("");
-  const { notifySuccess, notifyError } = useGlobalNotifier();
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    setViewerRole(normalizeRole(window.localStorage.getItem(CRM_ROLE_STORAGE_KEY) ?? ""));
-  }, []);
-
-  const canToggle =
-    viewerRole === "SUPER_ADMIN" || viewerRole === "ADMIN" || viewerRole === "SALES_ADMIN";
-
-  const load = () => {
-    setLoading(true);
-    void Promise.all([
-      adminPanelApi.listManagersAll().catch(() => [] as Array<Record<string, unknown>>),
-      adminPanelApi.listUsersByRole("SALES_MANAGER").catch(() => [] as Array<Record<string, unknown>>),
-      adminPanelApi.listUsersByRole("PRESALES_MANAGER").catch(() => [] as Array<Record<string, unknown>>),
-    ])
-      .then(([fromManagers, sm, pm]) => {
-        const nameById = new Map<number, string>();
-        for (const u of [...sm, ...pm, ...fromManagers]) {
-          const id = Number(u.id ?? 0);
-          if (id > 0) {
-            nameById.set(id, String(u.fullName ?? u.name ?? u.username ?? `User ${id}`));
-          }
-        }
-        const byId = new Map<number, Record<string, unknown>>();
-        for (const r of fromManagers) {
-          const id = Number(r.id ?? 0);
-          if (id > 0) byId.set(id, r);
-        }
-        const mapped = Array.from(byId.values())
-          .filter((r) => isManagerStatusToggleRole(normalizedUserRole(r)))
-          .map((r) => {
-            const mid = Number(r.managerId ?? 0);
-            return {
-              id: Number(r.id ?? 0),
-              username: String(r.username ?? ""),
-              email: String(r.email ?? ""),
-              role: normalizedUserRole(r),
-              branch: String(r.branch ?? ""),
-              managerId: mid,
-              managerLabel: mid > 0 ? (nameById.get(mid) ?? String(mid)) : "—",
-              status: isUserActive(r as { active?: boolean; isActive?: boolean }),
-            };
-          });
-        setRows(mapped);
-      })
-      .catch(() => setRows([]))
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(() => {
-    if (!canToggle) return;
-    load();
-  }, [canToggle]);
-
-  const toggleStatus = (id: number, next: boolean) => {
-    if (toggleBusyId !== null) return;
-    const previous = rows.find((m) => m.id === id)?.status ?? !next;
-    setToggleBusyId(id);
-    setRows((prev) => prev.map((m) => (m.id === id ? { ...m, status: next } : m)));
-    void adminPanelApi
-      .setManagerStatus(id, next)
-      .then((data) => {
-        window.dispatchEvent(new Event("crm:sales-executive-status-changed"));
-        const msg =
-          typeof data.message === "string"
-            ? data.message
-            : next
-              ? "Manager activated successfully."
-              : "Manager deactivated (login blocked only).";
-        notifySuccess(msg);
-      })
-      .catch((e) => {
-        setRows((prev) =>
-          prev.map((m) => (m.id === id ? { ...m, status: previous } : m)),
-        );
-        notifyError(e instanceof Error ? e.message : "Status update failed.");
-      })
-      .finally(() => setToggleBusyId(null));
-  };
-
-  if (!canToggle) return null;
-
-  return (
-    <Card>
-      <SectionTitle icon="👔">Sales & Presales Managers</SectionTitle>
-      <p style={{ fontSize: 13, color: C.muted, marginTop: -12, marginBottom: 12 }}>
-        Deactivating a manager blocks their login only. Their team and lead assignment continue
-        normally.
-      </p>
-      {!loading ? (
-        <p style={{ fontSize: 13, color: C.muted, marginBottom: 12 }}>
-          {rows.length} manager{rows.length === 1 ? "" : "s"}.
-        </p>
-      ) : null}
-      <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse" }}>
-          <TableHead
-            cols={["ID", "Username", "Email", "Role", "Branch", "Reports To", "Status"]}
-          />
-          <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={7} style={{ padding: 24, textAlign: "center", color: C.muted }}>
-                  Loading…
-                </td>
-              </tr>
-            ) : rows.length === 0 ? (
-              <tr>
-                <td colSpan={7} style={{ padding: 24, textAlign: "center", color: C.muted }}>
-                  No managers returned from the API.
-                </td>
-              </tr>
-            ) : (
-              rows.map((m, i) => (
-                <tr
-                  key={m.id}
-                  className={!m.status ? "inactive-row" : undefined}
-                  style={{
-                    background: !m.status ? C.warningBg : i % 2 === 0 ? C.card : C.surface,
-                    opacity: m.status ? 1 : 0.86,
-                  }}
-                >
-                  <td style={{ padding: "12px 14px", fontSize: 14 }}>{m.id}</td>
-                  <td style={{ padding: "12px 14px", fontSize: 14, fontWeight: 600 }}>
-                    {m.username || "—"}
-                  </td>
-                  <td style={{ padding: "12px 14px", fontSize: 14, color: C.muted }}>{m.email}</td>
-                  <td style={{ padding: "12px 14px" }}>
-                    <Badge color={C.infoBg} text={C.infoText}>
-                      {m.role.replace(/_/g, " ")}
-                    </Badge>
-                  </td>
-                  <td style={{ padding: "12px 14px" }}>
-                    <Badge color={C.successBg} text={C.successText}>
-                      {m.branch || "—"}
-                    </Badge>
-                  </td>
-                  <td style={{ padding: "12px 14px", fontSize: 14 }}>{m.managerLabel}</td>
-                  <td style={{ padding: "12px 14px" }}>
-                    <Toggle
-                      active={m.status}
-                      onChange={() => toggleStatus(m.id, !m.status)}
-                    />
-                    {toggleBusyId === m.id ? (
-                      <span style={{ marginLeft: 8, fontSize: 11, color: C.muted }}>
-                        Saving…
-                      </span>
-                    ) : null}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-    </Card>
-  );
 }
 
 function SalesExecSection() {
@@ -2662,262 +2286,6 @@ function SalesExecSection() {
                     load();
                   })
                   .catch(() => {})
-                  .finally(() => setDeleteBusy(false));
-              }}
-            >
-              {deleteBusy ? "Deleting..." : "Confirm Delete"}
-            </Btn>
-          </div>
-        </div>
-      ) : null}
-    </Card>
-  );
-}
-
-// ─── SECTION 5b : Presales Executives Management (admin roles) ───────────────
-function PresalesExecSection() {
-  const [execs, setExecs] = useState<SalesExecutive[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [viewerRole, setViewerRole] = useState("");
-  const [toggleBusyId, setToggleBusyId] = useState<number | null>(null);
-  const [deleteCandidate, setDeleteCandidate] = useState<SalesExecutive | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
-  const { notifySuccess, notifyError } = useGlobalNotifier();
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    setViewerRole(normalizeRole(window.localStorage.getItem(CRM_ROLE_STORAGE_KEY) ?? ""));
-  }, []);
-
-  const canShow =
-    viewerRole === "SUPER_ADMIN" || viewerRole === "ADMIN" || viewerRole === "SALES_ADMIN";
-
-  const mapPresalesRows = (
-    rows: Array<Record<string, unknown>>,
-    managers: Array<Record<string, unknown>>,
-  ): SalesExecutive[] => {
-    const managerNameById = new Map<number, string>();
-    for (const m of managers) {
-      const id = Number(m.id ?? 0);
-      if (id > 0) {
-        managerNameById.set(id, String(m.fullName ?? m.name ?? m.username ?? `User ${id}`));
-      }
-    }
-    return rows
-      .filter((r) => isPresalesExecutiveRole(normalizedUserRole(r)) || !normalizedUserRole(r))
-      .map((r) => {
-        const mid = Number(r.managerId ?? 0);
-        return {
-          id: Number(r.id ?? 0),
-          name: String(r.fullName ?? r.name ?? r.username ?? ""),
-          email: String(r.email ?? ""),
-          phone: String(r.phone ?? ""),
-          branch: String(r.branch ?? ""),
-          manager:
-            mid > 0
-              ? (managerNameById.get(mid) ?? String(r.managerName ?? r.managerUsername ?? mid))
-              : String(r.managerName ?? r.managerUsername ?? "—"),
-          managerId: mid,
-          role: normalizedUserRole(r) || "PRESALES_EXECUTIVE",
-          status: isUserActive(r as { active?: boolean; isActive?: boolean }),
-        };
-      });
-  };
-
-  /** Same pattern as sales executives: GET /v1/PreSales/all, then admin role fallback. */
-  const fetchPresalesExecutiveRows = async (): Promise<Array<Record<string, unknown>>> => {
-    const legacy = await adminPanelApi
-      .listPresalesExecutivesLegacyAll()
-      .catch(() => [] as Array<Record<string, unknown>>);
-    if (legacy.length > 0) return legacy;
-    const fromRole = await adminPanelApi
-      .listUsersByRole("PRESALES_EXECUTIVE")
-      .catch(() => [] as Array<Record<string, unknown>>);
-    if (fromRole.length > 0) return fromRole;
-    return adminPanelApi
-      .listUsersByRole("PRE_SALES")
-      .catch(() => [] as Array<Record<string, unknown>>);
-  };
-
-  const load = () => {
-    setLoading(true);
-    void Promise.all([
-      fetchPresalesExecutiveRows(),
-      adminPanelApi
-        .listUsersByRole("PRESALES_MANAGER")
-        .catch(() => [] as Array<Record<string, unknown>>),
-    ])
-      .then(([rows, managers]) => {
-        setExecs(mapPresalesRows(rows, managers));
-      })
-      .catch(() => setExecs([]))
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(() => {
-    if (!canShow) return;
-    load();
-  }, [viewerRole]);
-
-  const toggleStatus = (id: number, next: boolean) => {
-    if (toggleBusyId !== null) return;
-    const previous = execs.find((e) => e.id === id)?.status ?? !next;
-    setToggleBusyId(id);
-    setExecs((prev) => prev.map((e) => (e.id === id ? { ...e, status: next } : e)));
-    void adminPanelApi
-      .setPresalesExecutiveStatus(id, next)
-      .then((data) => {
-        window.dispatchEvent(new Event("crm:sales-executive-status-changed"));
-        const msg =
-          typeof data.message === "string"
-            ? data.message
-            : next
-              ? "Presales executive activated successfully."
-              : "Presales executive deactivated successfully.";
-        notifySuccess(msg);
-      })
-      .catch((e) => {
-        setExecs((prev) =>
-          prev.map((e) => (e.id === id ? { ...e, status: previous } : e)),
-        );
-        notifyError(e instanceof Error ? e.message : "Status update failed.");
-      })
-      .finally(() => setToggleBusyId(null));
-  };
-
-  if (!canShow) return null;
-
-  return (
-    <Card>
-      <SectionTitle icon="📋">Presales Executives Management</SectionTitle>
-      <p style={{ fontSize: 13, color: C.muted, marginTop: -12, marginBottom: 12 }}>
-        Toggle active/inactive for presales executives. Inactive users cannot log in and are
-        excluded from lead assignment.
-      </p>
-      {!loading ? (
-        <p style={{ fontSize: 13, color: C.muted, marginBottom: 12 }}>
-          {execs.length} presales executive{execs.length === 1 ? "" : "s"}.
-        </p>
-      ) : null}
-      <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse" }}>
-          <TableHead
-            cols={[
-              "ID",
-              "Name",
-              "Email",
-              "Phone",
-              "Branch",
-              "Presales Manager",
-              "Status",
-              "Actions",
-            ]}
-          />
-          <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={8} style={{ padding: 24, textAlign: "center", color: C.muted }}>
-                  Loading…
-                </td>
-              </tr>
-            ) : execs.length === 0 ? (
-              <tr>
-                <td colSpan={8} style={{ padding: 24, textAlign: "center", color: C.muted }}>
-                  No presales executives returned from the API.
-                </td>
-              </tr>
-            ) : (
-              execs.map((e, i) => (
-                <tr
-                  key={e.id}
-                  className={!e.status ? "inactive-row" : undefined}
-                  style={{
-                    background: !e.status ? C.warningBg : i % 2 === 0 ? C.card : C.surface,
-                    opacity: e.status ? 1 : 0.86,
-                  }}
-                >
-                  <td style={{ padding: "12px 14px", fontSize: 14 }}>{e.id}</td>
-                  <td style={{ padding: "12px 14px", fontSize: 14, fontWeight: 600 }}>
-                    {e.name}
-                  </td>
-                  <td style={{ padding: "12px 14px", fontSize: 14, color: C.muted }}>
-                    {e.email}
-                  </td>
-                  <td style={{ padding: "12px 14px", fontSize: 14 }}>{e.phone}</td>
-                  <td style={{ padding: "12px 14px" }}>
-                    <Badge color={C.successBg} text={C.successText}>
-                      {e.branch}
-                    </Badge>
-                  </td>
-                  <td style={{ padding: "12px 14px", fontSize: 14 }}>{e.manager}</td>
-                  <td style={{ padding: "12px 14px" }}>
-                    <Toggle
-                      active={e.status}
-                      onChange={() => toggleStatus(e.id, !e.status)}
-                    />
-                    {toggleBusyId === e.id ? (
-                      <span style={{ marginLeft: 8, fontSize: 11, color: C.muted }}>Saving…</span>
-                    ) : null}
-                  </td>
-                  <td style={{ padding: "12px 14px" }}>
-                    <Btn
-                      color={C.danger}
-                      style={{ padding: "5px 14px", fontSize: 13 }}
-                      disabled={toggleBusyId === e.id}
-                      onClick={() => setDeleteCandidate(e)}
-                    >
-                      Delete
-                    </Btn>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-      {deleteCandidate ? (
-        <div
-          style={{
-            marginTop: 14,
-            border: `1px solid ${C.border}`,
-            borderRadius: 10,
-            padding: 12,
-            background: C.card,
-          }}
-        >
-          <p style={{ margin: 0, fontSize: 13, color: C.text, fontWeight: 600 }}>
-            Delete {deleteCandidate.name} (ID: {deleteCandidate.id})?
-          </p>
-          <p style={{ margin: "4px 0 0 0", fontSize: 12, color: C.muted }}>
-            This action cannot be undone.
-          </p>
-          <div style={{ marginTop: 10, display: "flex", justifyContent: "flex-end", gap: 10 }}>
-            <Btn
-              color={C.neutral}
-              style={{ fontSize: 13, padding: "6px 14px" }}
-              disabled={deleteBusy}
-              onClick={() => setDeleteCandidate(null)}
-            >
-              Cancel
-            </Btn>
-            <Btn
-              color={C.danger}
-              style={{ fontSize: 13, padding: "6px 14px" }}
-              disabled={deleteBusy}
-              onClick={() => {
-                const target = deleteCandidate;
-                if (!target) return;
-                setDeleteBusy(true);
-                void adminPanelApi
-                  .deletePreSales(target.id)
-                  .then(() => {
-                    setDeleteCandidate(null);
-                    load();
-                    notifySuccess("Presales executive deleted.");
-                  })
-                  .catch((e) => {
-                    notifyError(e instanceof Error ? e.message : "Delete failed.");
-                  })
                   .finally(() => setDeleteBusy(false));
               }}
             >
@@ -4471,34 +3839,16 @@ const SECTIONS: Section[] = [
     desc: "Map sales exec to manager",
   },
   {
-    id: "managers",
-    label: "Managers",
-    icon: "👔",
-    desc: "Toggle sales & presales manager status",
-  },
-  {
     id: "branch",
     label: "Branch Transfer",
     icon: "🔄",
     desc: "Move staff between branches",
   },
   {
-    id: "allUsers",
-    label: "All Users",
-    icon: "🏢",
-    desc: "View & filter all roles",
-  },
-  {
     id: "salesExec",
     label: "Sales Executives",
     icon: "💼",
     desc: "Manage sales exec accounts",
-  },
-  {
-    id: "presalesExec",
-    label: "Presales Executives",
-    icon: "📋",
-    desc: "Toggle presales exec status",
   },
   {
     id: "leadLimit",
@@ -4518,23 +3868,25 @@ const SECTIONS: Section[] = [
 export default function AdminPanelContent() {
   const [viewerRole, setViewerRole] = useState("");
   const [forceSection, setForceSection] = useState<string | null>(null);
-  const [canConfigurePresalesTeam, setCanConfigurePresalesTeam] = useState(true);
+  const [employmentAccess, setEmploymentAccess] = useState<EmploymentAccess | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const role = window.localStorage.getItem(CRM_ROLE_STORAGE_KEY) ?? "";
     setViewerRole(normalizeRole(role));
-    setCanConfigurePresalesTeam(roleMayConfigurePresalesTeam(role));
-    const onAccessChange = () => {
-      setCanConfigurePresalesTeam(
-        roleMayConfigurePresalesTeam(
-          window.localStorage.getItem(CRM_ROLE_STORAGE_KEY) ?? "",
-        ),
-      );
-    };
-    window.addEventListener(CRM_PRESALES_ACCESS_CHANGED_EVENT, onAccessChange);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void userEmploymentApi.access()
+      .then((access) => {
+        if (!cancelled && access.canOpenPanel) setEmploymentAccess(access);
+      })
+      .catch(() => {
+        if (!cancelled) setEmploymentAccess(null);
+      });
     return () => {
-      window.removeEventListener(CRM_PRESALES_ACCESS_CHANGED_EVENT, onAccessChange);
+      cancelled = true;
     };
   }, []);
 
@@ -4551,7 +3903,6 @@ export default function AdminPanelContent() {
     void leadLimitsApi.getRenovationLimits().catch(() => undefined);
   }, []);
 
-  const isAdmin = viewerRole === "ADMIN";
   const isSalesAdmin = viewerRole === "SALES_ADMIN";
   const isSalesManager = viewerRole === "SALES_MANAGER";
   const isPresalesManager = viewerRole === "PRESALES_MANAGER";
@@ -4566,17 +3917,9 @@ export default function AdminPanelContent() {
     ? SECTIONS.filter((section) => section.id === "salesExec")
     : SECTIONS.filter((section) => {
         if (section.id === "presalesAccess") return isSuperAdmin;
-        if (section.id === "allUsers") return isSuperAdmin;
+        if (section.id === "salesExec") return false;
         if (section.id === "leadLimit") return canSeeLeadLimit;
         if (section.id === "salesTarget") return canSeeLeadLimit;
-        if (section.id === "managers") {
-          return isSuperAdmin || isAdmin || isSalesAdmin;
-        }
-        if (section.id === "presalesExec") {
-          return (
-            (isSuperAdmin || isAdmin || isSalesAdmin) && canConfigurePresalesTeam
-          );
-        }
         return true;
       });
   const sections = baseSections.map((section) => {
@@ -4596,6 +3939,9 @@ export default function AdminPanelContent() {
     }
     return section;
   });
+  const navSections = employmentAccess?.canOpenPanel
+    ? [{ id: "people", label: "User employment", icon: "👤", desc: "Notice, inactive, and exit" }, ...sections]
+    : sections;
 
   const scrollTo = (id: string) => {
     setForceSection(id);
@@ -4612,13 +3958,13 @@ export default function AdminPanelContent() {
     <div className="min-h-screen bg-[var(--crm-app-bg)] px-4 py-7 md:px-8">
       {/* Quick nav cards - Modern compact design */}
       <div className="mb-7 flex flex-wrap gap-2.5">
-        {sections.map((s) => (
+        {navSections.map((s) => (
           <button
             key={s.id}
             onClick={() => scrollTo(s.id)}
-            className="flex items-center gap-2 rounded-full border border-[var(--crm-border)] bg-[var(--crm-surface)] px-4 py-2.5 text-[13px] font-medium text-[var(--crm-text-primary)] transition-all duration-150 hover:-translate-y-px hover:border-[var(--crm-accent)] hover:bg-[var(--crm-accent)] hover:text-white"
+            className="group flex items-center gap-2 rounded-full border border-[var(--crm-border)] bg-[var(--crm-surface)] px-3.5 py-2 text-[13px] font-medium text-[var(--crm-text-primary)] transition-[transform,box-shadow,background-color,border-color,color] duration-[180ms] ease-out hover:-translate-y-0.5 hover:scale-[1.03] hover:border-[var(--crm-accent)] hover:bg-[var(--crm-accent)] hover:text-white hover:shadow-[0_10px_18px_rgba(15,23,42,0.1)] active:translate-y-0 active:scale-[0.97] active:duration-[80ms] motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:hover:scale-100 motion-reduce:active:scale-100"
           >
-            <span className="text-sm">{s.icon}</span>
+            <span className="inline-flex origin-center text-sm transition-transform duration-[180ms] ease-out group-hover:scale-125 group-active:scale-90 motion-reduce:transition-none motion-reduce:group-hover:scale-100 motion-reduce:group-active:scale-100">{s.icon}</span>
             <span>{s.label}</span>
           </button>
         ))}
@@ -4626,6 +3972,7 @@ export default function AdminPanelContent() {
 
       {/* Sections — lazy-mounted so lead limits aren’t queued behind every other module */}
       <div className="flex flex-col gap-6">
+        {employmentAccess?.canOpenPanel ? <PeopleSection access={employmentAccess} /> : null}
         {!isManagerScopedRole && !isPresalesExecutive ? (
           <>
             {isSuperAdmin ? (
@@ -4643,27 +3990,9 @@ export default function AdminPanelContent() {
             <LazySection id="assign" force={forceSection === "assign"} minHeight={180}>
               <AssignSection />
             </LazySection>
-            {isSuperAdmin || isAdmin || isSalesAdmin ? (
-              <LazySection id="managers" force={forceSection === "managers"} minHeight={200}>
-                <ManagersSection />
-              </LazySection>
-            ) : null}
             <LazySection id="branch" force={forceSection === "branch"} minHeight={200}>
               <BranchTransferSection />
             </LazySection>
-            {isSuperAdmin ? (
-              <LazySection id="allUsers" force={forceSection === "allUsers"} minHeight={220}>
-                <AllUsersSection />
-              </LazySection>
-            ) : null}
-            <LazySection id="salesExec" force={forceSection === "salesExec"} minHeight={220}>
-              <SalesExecSection />
-            </LazySection>
-            {(isSuperAdmin || isAdmin || isSalesAdmin) && canConfigurePresalesTeam ? (
-              <LazySection id="presalesExec" force={forceSection === "presalesExec"} minHeight={220}>
-                <PresalesExecSection />
-              </LazySection>
-            ) : null}
             {canSeeLeadLimit ? (
               <LazySection id="leadLimit" force={forceSection === "leadLimit"} minHeight={320}>
                 <LeadLimitSection />

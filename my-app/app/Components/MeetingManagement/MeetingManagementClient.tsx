@@ -220,14 +220,26 @@ function MeetingManagementClientInner() {
     const gen = ++loadGen.current;
     setLoading(true);
     setLoadError("");
-    try {
-      const boardData = await loadMeetingBoard(query);
+    let painted = false;
+    const paint = (boardData: {
+      meetings: MeetingRecord[];
+      quoteSentMeetings: MeetingRecord[];
+      summary?: MeetingBoardSummary | null;
+    }) => {
       if (gen !== loadGen.current) return;
       setMeetings(boardData.meetings);
       setQuoteSentMeetings(boardData.quoteSentMeetings);
       // Hub summary = full-window card counts (null clears stale fallback invent).
       setBoardSummary(boardData.summary ?? null);
-      setLoading(false);
+      if (!painted) {
+        painted = true;
+        setLoading(false);
+      }
+    };
+    try {
+      // Page 1 paints the cards and table. Later pages fill the list without holding the spinner.
+      const boardData = await loadMeetingBoard(query, { onUpdate: paint });
+      paint(boardData);
       // Quote amounts fill in after the table is already visible.
       void enrichMeetingBoardQuotes(boardData).then((enriched) => {
         if (gen !== loadGen.current) return;
@@ -236,13 +248,15 @@ function MeetingManagementClientInner() {
       });
     } catch (error) {
       if (gen !== loadGen.current) return;
-      setMeetings([]);
-      setQuoteSentMeetings([]);
-      setBoardSummary(null);
       const message = error instanceof Error ? error.message : "Could not load meetings from the server.";
-      setLoadError(message);
+      if (!painted) {
+        setMeetings([]);
+        setQuoteSentMeetings([]);
+        setBoardSummary(null);
+        setLoadError(message);
+        setLoading(false);
+      }
       setToast({ id: Date.now(), message, tone: "error" });
-      setLoading(false);
     }
   };
 

@@ -111,9 +111,14 @@ function normalizeLeadUpdatePayload(
     normalizedBody.propertyDetails = normalizedBody.PropertyDetails;
     delete normalizedBody.PropertyDetails;
   }
-  normalizedBody.propertyDetails = normalizePropertyDetails(
-    normalizedBody.propertyDetails,
-  );
+  // Only send propertyDetails when this save carries it. Hub keeps the stored value when the
+  // key is omitted, but treats "" as an explicit clear — injecting "" on partial saves
+  // (e.g. quote-link only) wiped saved Property Notes.
+  if (normalizedBody.propertyDetails !== undefined) {
+    normalizedBody.propertyDetails = normalizePropertyDetails(
+      normalizedBody.propertyDetails,
+    );
+  }
   const dynamicFields = normalizedBody.dynamicFields;
   if (
     dynamicFields &&
@@ -123,12 +128,17 @@ function normalizeLeadUpdatePayload(
     const normalizedDynamicFields = {
       ...(dynamicFields as Record<string, unknown>),
     };
-    const incomingPropertyDetails =
-      normalizedDynamicFields.PropertyDetails ??
-      normalizedDynamicFields.propertyDetails;
-    normalizedDynamicFields.PropertyDetails = normalizePropertyDetails(
-      incomingPropertyDetails,
-    );
+    const hasDynamicPropertyDetails =
+      normalizedDynamicFields.PropertyDetails !== undefined ||
+      normalizedDynamicFields.propertyDetails !== undefined;
+    if (hasDynamicPropertyDetails) {
+      const incomingPropertyDetails =
+        normalizedDynamicFields.PropertyDetails ??
+        normalizedDynamicFields.propertyDetails;
+      normalizedDynamicFields.PropertyDetails = normalizePropertyDetails(
+        incomingPropertyDetails,
+      );
+    }
     delete normalizedDynamicFields.propertyDetails;
     normalizedBody.dynamicFields = normalizedDynamicFields;
   }
@@ -366,7 +376,9 @@ export async function putLeadDetail(
     console.info("[lead:update] payload bytes:", new Blob([requestBody]).size);
     console.info(
       "[lead:update] propertyDetails length:",
-      (normalizedBody.propertyDetails as string).length,
+      typeof normalizedBody.propertyDetails === "string"
+        ? normalizedBody.propertyDetails.length
+        : "(omitted — Hub keeps existing)",
     );
   }
   const res = await fetch(`/api/crm/lead/${leadType}/${id}`, {

@@ -1048,19 +1048,53 @@ function mergeUniqueMeetings(
   return next;
 }
 
-/** The meeting page calls this one route. Joins and filters happen on the server. */
-export async function loadMeetingBoard(query: MeetingBoardQuery = {}): Promise<MeetingBoardPayload> {
-  let scoped = query;
-  // Unscoped boards routinely hit the proxy timeout — default to this month unless "all" is explicit.
-  if (!scoped.allDates && !scoped.from && !scoped.to) {
-    const dates = resolveMeetingBoardDateKeys("this-month");
-    scoped = {
-      ...scoped,
-      ...(dates?.from ? { from: dates.from } : {}),
-      ...(dates?.to ? { to: dates.to } : {}),
-    };
-  }
+/** How many later Hub pages to request at once. Page 1 still returns alone so the board can paint. */
+const BOARD_PAGE_PARALLEL = 4;
 
+function scopeMeetingBoardQuery(query: MeetingBoardQuery): MeetingBoardQuery {
+  // Unscoped boards routinely hit the proxy timeout — default to this month unless "all" is explicit.
+  if (query.allDates || query.from || query.to) return query;
+  const dates = resolveMeetingBoardDateKeys("this-month");
+  return {
+    ...query,
+    ...(dates?.from ? { from: dates.from } : {}),
+    ...(dates?.to ? { to: dates.to } : {}),
+  };
+}
+
+function boardPayload(
+  meetings: MeetingRecord[],
+  quoteSentMeetings: MeetingRecord[],
+  reportedTotal: number,
+  summary: MeetingBoardSummary | null,
+): MeetingBoardPayload {
+  const sorted = sortMeetingsForList(meetings).map((row, index) => ({
+    ...row,
+    order: index + 1,
+  }));
+  return {
+    meetings: sorted,
+    quoteSentMeetings: sortMeetingsForList(quoteSentMeetings).map((row, index) => ({
+      ...row,
+      order: index + 1,
+    })),
+    total: Math.max(reportedTotal, sorted.length),
+    page: 1,
+    pageSize: BOARD_HUB_PAGE_SIZE,
+    summary,
+  };
+}
+
+/**
+ * The meeting page calls this one route. Joins and filters happen on the server.
+ * `onUpdate` fires with page 1 first, then again as later pages arrive, so the
+ * board can leave its loading state before the rest of the month is downloaded.
+ */
+export async function loadMeetingBoard(
+  query: MeetingBoardQuery = {},
+  options?: { onUpdate?: (partial: MeetingBoardPayload) => void },
+): Promise<MeetingBoardPayload> {
+  const scoped = scopeMeetingBoardQuery(query);
   // UI Rows/pageSize is client-only — always ask Hub for a large page and walk all pages.
   const hubPageSize = BOARD_HUB_PAGE_SIZE;
 
@@ -1118,42 +1152,49 @@ export async function loadMeetingBoard(query: MeetingBoardQuery = {}): Promise<M
         ? lastBatchSize
         : hubPageSize;
 
+  const publish = () => {
+    options?.onUpdate?.(boardPayload(meetings, quoteSentMeetings, reportedTotal, summary));
+  };
+  publish();
+
   // Walk until a short page. Do not trust Hub `total` alone — it can equal the
   // first page size (25) even when more month rows exist on later pages.
+  // Later pages go out together so the rest of the month is not one-by-one.
   while (page < BOARD_HUB_MAX_PAGES && lastBatchSize >= serverPageSize) {
-    page += 1;
-    const next = await fetchPage(page);
-    const batch = Array.isArray(next.meetings) ? next.meetings : [];
-    lastBatchSize = batch.length;
-    if (batch.length === 0) break;
-    const before = meetings.length;
-    meetings = mergeUniqueMeetings(meetings, batch);
-    quoteSentMeetings = mergeUniqueMeetings(
-      quoteSentMeetings,
-      Array.isArray(next.quoteSentMeetings) ? next.quoteSentMeetings : [],
-    );
-    if (typeof next.total === "number" && Number.isFinite(next.total)) {
-      reportedTotal = Math.max(reportedTotal, next.total);
+    const pageNumbers: number[] = [];
+    for (let i = 0; i < BOARD_PAGE_PARALLEL && page + 1 + i <= BOARD_HUB_MAX_PAGES; i += 1) {
+      pageNumbers.push(page + 1 + i);
     }
-    if (meetings.length === before) break;
+    if (pageNumbers.length === 0) break;
+    const results = await Promise.all(pageNumbers.map((pageNumber) => fetchPage(pageNumber)));
+    let stop = false;
+    for (const next of results) {
+      page += 1;
+      const batch = Array.isArray(next.meetings) ? next.meetings : [];
+      lastBatchSize = batch.length;
+      if (batch.length === 0) {
+        stop = true;
+        break;
+      }
+      const before = meetings.length;
+      meetings = mergeUniqueMeetings(meetings, batch);
+      quoteSentMeetings = mergeUniqueMeetings(
+        quoteSentMeetings,
+        Array.isArray(next.quoteSentMeetings) ? next.quoteSentMeetings : [],
+      );
+      if (typeof next.total === "number" && Number.isFinite(next.total)) {
+        reportedTotal = Math.max(reportedTotal, next.total);
+      }
+      if (meetings.length === before || lastBatchSize < serverPageSize) {
+        stop = true;
+        break;
+      }
+    }
+    publish();
+    if (stop) break;
   }
 
-  const sorted = sortMeetingsForList(meetings).map((row, index) => ({
-    ...row,
-    order: index + 1,
-  }));
-
-  return {
-    meetings: sorted,
-    quoteSentMeetings: sortMeetingsForList(quoteSentMeetings).map((row, index) => ({
-      ...row,
-      order: index + 1,
-    })),
-    total: Math.max(reportedTotal, sorted.length),
-    page: 1,
-    pageSize: hubPageSize,
-    summary,
-  };
+  return boardPayload(meetings, quoteSentMeetings, reportedTotal, summary);
 }
 
 export type MeetingActivityAction = "SCHEDULED" | "RESCHEDULED" | "CANCELLED" | "FEEDBACK";

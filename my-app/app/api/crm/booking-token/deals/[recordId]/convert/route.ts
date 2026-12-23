@@ -3,6 +3,7 @@ import { upstreamAuthHeaderRecord, upstreamAuthHeaders } from "@/lib/crm-proxy-a
 import { proxyJsonError, readUpstreamPayload } from "@/lib/crm-proxy-error";
 import { bookingTokenConvertUpstreamCandidates } from "@/lib/booking-token-upstream";
 import { syncConvertBookingToDesignModule } from "@/lib/design-module-hub-sync";
+import { markDesignSyncComplete } from "@/lib/booking-token-design-sync";
 
 export async function POST(
   req: NextRequest,
@@ -50,6 +51,14 @@ export async function POST(
           let designSyncError: string | null = null;
           try {
             designSync = await syncConvertBookingToDesignModule(recordId, authHeaders, req.nextUrl.origin);
+            try {
+              await markDesignSyncComplete(recordId, authHeaders);
+            } catch (markErr) {
+              console.warn("[booking-token/convert] design sync completed but status was not saved", {
+                recordId,
+                error: markErr instanceof Error ? markErr.message : String(markErr),
+              });
+            }
           } catch (syncErr) {
             designSyncError =
               syncErr instanceof Error ? syncErr.message : "Design Module finance sync failed";

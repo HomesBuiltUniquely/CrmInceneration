@@ -1,3 +1,4 @@
+import type { BookingTokenEditFlags } from "@/app/Components/BookingToken/types";
 import type { BookingPaymentKind } from "@/lib/booking-done-payment-rules";
 import {
   filesToPaymentProofJson,
@@ -158,6 +159,8 @@ export type BookingTokenDeal = {
   financeReviewAt?: string | null;
   financeReviewBy?: string | null;
   financeRejectReason?: string | null;
+  /** PENDING until Design Module accepts the convert handoff. */
+  designSyncStatus?: string | null;
   /** 9.9% of quote — minimum cumulative paid to convert. */
   bufferThresholdAmount?: number | null;
   bookingApprovalMode?: "FULL_10" | "BUFFER_9_9" | "PENDING" | string | null;
@@ -165,7 +168,7 @@ export type BookingTokenDeal = {
   shortfallAmount?: number | null;
   canConvertToBooking?: boolean | null;
   financeBufferNote?: string | null;
-};
+} & BookingTokenEditFlags;
 
 export type BookingTokenDealsResponse = {
   page: number;
@@ -697,13 +700,23 @@ export async function convertBookingTokenDeal(
   if (!res.ok) {
     throw new Error(parseApiError(text, "Unable to convert this deal to booking."));
   }
-  const parsed = JSON.parse(text) as BookingTokenConvertResponse;
-  if (parsed.designSyncError?.trim()) {
-    throw new Error(
-      `Booking converted in CRM, but Design Module finance sync failed: ${parsed.designSyncError.trim()}`,
-    );
+  return JSON.parse(text) as BookingTokenConvertResponse;
+}
+
+export async function retryBookingDesignSync(recordId: string): Promise<void> {
+  const res = await fetch(
+    `/api/crm/booking-token/deals/${encodeURIComponent(recordId)}/design-sync`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: getCrmAuthHeaders({ "Content-Type": "application/json" }),
+      cache: "no-store",
+    },
+  );
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(parseApiError(text, "Design Module is down. Try again later."));
   }
-  return parsed;
 }
 
 export type BookingTokenCancelApprovalResponse = {

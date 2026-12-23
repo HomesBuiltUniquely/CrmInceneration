@@ -4657,7 +4657,19 @@ export default function LeadsDataSection({
         if (pageJson.apiUnavailable && pageJson.message?.trim()) {
           setError(pageJson.message.trim());
         }
+        /**
+         * Admin Lead/Opp cards are owned by the heatmap effect (id-merged journey).
+         * Page `summaryTotals` is a different inventory (filter-merge, exact stage
+         * labels, lost rows still sitting in Discovery/Connection). Publishing it
+         * first flashed Lead 3143 / Opp 829, then the journey total (2820 / 785)
+         * replaced it a few seconds later. Keep the cards on the journey number.
+         */
+        const adminHeatmapOwnsCards =
+          usesAdminLeadsApi(roleKeyForLoad) &&
+          leadViewKey !== "my" &&
+          leadViewKey !== "team";
         if (
+          !adminHeatmapOwnsCards &&
           usePageMetaForUi &&
           pageJson.summaryTotals &&
           !superAdminCrossPoolSearch &&
@@ -4670,13 +4682,10 @@ export default function LeadsDataSection({
             onHeatmapSummarySyncRef.current?.(st);
           }
         } else if (
+          !adminHeatmapOwnsCards &&
           !usePageMetaForUi &&
           pageJson.summaryTotals &&
-          (roleKeyForLoad === "SALES_MANAGER" ||
-            roleKeyForLoad === "MANAGER" ||
-            roleKeyForLoad === "SUPER_ADMIN" ||
-            roleKeyForLoad === "SALES_ADMIN" ||
-            roleKeyForLoad === "ADMIN") &&
+          (roleKeyForLoad === "SALES_MANAGER" || roleKeyForLoad === "MANAGER") &&
           !superAdminCrossPoolSearch
         ) {
           // Page merge returns journey summary — sync Lead/Opp cards without waiting on heatmap.

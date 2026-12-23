@@ -15,6 +15,9 @@ const BOOKING_PAYMENT_TITLES: Record<string, string> = {
   BOOKING_PAYMENT_SWITCH_OFFLINE: "Switched to offline",
   BOOKING_PAYMENT_ANOMALY: "Payment review needed",
   BOOKING_TOKEN_QUOTE_CHANGED: "Quote changed",
+  BOOKING_TOKEN_BOOKING_DATE_CHANGED: "Booking date changed",
+  BOOKING_TOKEN_AMOUNT_CORRECTED: "Payment amount corrected",
+  BOOKING_TOKEN_PROOF_UPDATED: "Payment proof updated",
 };
 
 /** Easebuzz / payment-link lifecycle (sent, copy, resend, delete, expire, delivery). */
@@ -60,21 +63,33 @@ export function isBookingPaymentActivityType(raw?: string | null): boolean {
   );
 }
 
+/** Booking & Token edits until Convert (+ Super Admin date) — Hub `description` carries the diff. */
+const BOOKING_TOKEN_EDIT_TITLES: Record<string, string> = {
+  BOOKING_TOKEN_QUOTE_CHANGED: "Quote changed",
+  BOOKING_TOKEN_BOOKING_DATE_CHANGED: "Booking date changed",
+  BOOKING_TOKEN_AMOUNT_CORRECTED: "Payment amount corrected",
+  BOOKING_TOKEN_PROOF_UPDATED: "Payment proof updated",
+};
+
 export function isBookingTokenQuoteChangedActivity(raw?: string | null): boolean {
   return normalizePaymentActivityKey(raw) === "BOOKING_TOKEN_QUOTE_CHANGED";
 }
 
+export function isBookingTokenEditActivity(raw?: string | null): boolean {
+  return normalizePaymentActivityKey(raw) in BOOKING_TOKEN_EDIT_TITLES;
+}
+
+/** e.g. `Booking date changed · 20 Dec 2026 → 21 Dec 2026`. Null for other activity types. */
 export function formatBookingTokenQuoteChangedTitle(
   rawType?: string | null,
   description?: string | null,
 ): string | null {
-  if (!isBookingTokenQuoteChangedActivity(rawType)) return null;
+  const base = BOOKING_TOKEN_EDIT_TITLES[normalizePaymentActivityKey(rawType)];
+  if (!base) return null;
   const detail = description?.trim();
-  if (detail) {
-    if (/^quote\s*changed/i.test(detail)) return detail;
-    return `Quote changed · ${detail}`;
-  }
-  return "Quote changed";
+  if (!detail) return base;
+  if (detail.toLowerCase().startsWith(base.toLowerCase())) return detail;
+  return `${base} · ${detail}`;
 }
 
 export function isPaymentLinkActivityType(raw?: string | null): boolean {

@@ -133,6 +133,10 @@ import {
   readCachedPaymentLinkAttempt,
   readPaymentLinkOnlineSuccess,
 } from "@/lib/booking-payment-link-api";
+import {
+  BOOKING_TOKEN_DEAL_EDITED_EVENT,
+  type BookingTokenDealEditedDetail,
+} from "@/lib/booking-token-edit-api";
 import { shouldProbeActivePaymentLink } from "@/lib/lead-payment-link-probe";
 import { clearFollowUpDateAliases, FOLLOW_UP_DATE_CLEAR_SENTINEL } from "@/lib/lead-schedule-payload";
 import {
@@ -204,7 +208,6 @@ import {
 import { canViewBothMilestonePipelines, isAdminRole, isPresalesRole } from "@/lib/roleUtils";
 import NewLeadDetailPage from "@/app/Components/CrmLeadDetailsV2/NewLeadDetailPage";
 import BookingDoneModal from "@/app/Components/CrmLeadDetailsV2/BookingDoneModal";
-import TokenBookingRecognitionSection from "@/app/Components/CrmLeadDetailsV2/TokenBookingRecognitionSection";
 import QuoteSentCelebrationOverlay from "@/app/Components/CrmLeadDetailsV2/QuoteSentCelebrationOverlay";
 import { pickRandomQuoteSentMotivateLine } from "@/lib/quote-sent-motivate";
 import {
@@ -2167,6 +2170,16 @@ export default function LeadDetailsApiClient({
     }
   }, [leadId, leadTypeParam, validLeadType]);
 
+  useEffect(() => {
+    const onDealEdited = (event: Event) => {
+      const detail = (event as CustomEvent<BookingTokenDealEditedDetail>).detail;
+      if (detail?.leadType !== leadTypeParam || String(detail?.leadId) !== String(leadId)) return;
+      void refreshActivities();
+    };
+    window.addEventListener(BOOKING_TOKEN_DEAL_EDITED_EVENT, onDealEdited);
+    return () => window.removeEventListener(BOOKING_TOKEN_DEAL_EDITED_EVENT, onDealEdited);
+  }, [leadId, leadTypeParam, refreshActivities]);
+
   const refreshLeadAfterSalesClosure = useCallback(() => {
     notifyInfo("Refreshing latest lead updates...");
     void load();
@@ -2749,7 +2762,10 @@ export default function LeadDetailsApiClient({
       setQuoteLinkPersisting(true);
       setQuoteLinkPersistError("");
       try {
-        const updated = await putLeadDetail(lt, leadId, { quoteLink: link });
+        // Full merged body (same as other saves) so Hub never sees a bare partial PUT from this path.
+        const body = mergeLeadIntoDetail(baseDetail, { ...lead, quoteLink: link });
+        body.quoteLink = link;
+        const updated = await putLeadDetail(lt, leadId, body);
         const stickyDetail = withStickyQuoteInDetail(updated, link);
         setBaseDetail(stickyDetail);
         setLead((prev) => ({
@@ -2773,7 +2789,7 @@ export default function LeadDetailsApiClient({
         setQuoteLinkPersisting(false);
       }
     },
-    [leadId, leadTypeParam, validLeadType],
+    [baseDetail, lead, leadId, leadTypeParam, validLeadType],
   );
 
   const handleRetryQuoteLinkSave = useCallback(async () => {
@@ -4501,12 +4517,6 @@ export default function LeadDetailsApiClient({
         />
         {validLeadType ? (
           <>
-            {!isPresalesRole(viewerRoleKey) ? (
-              <TokenBookingRecognitionSection
-                leadType={leadTypeParam as CrmLeadType}
-                leadId={leadId}
-              />
-            ) : null}
             <BookingTokenCancellationBar
               leadType={leadTypeParam as CrmLeadType}
               leadId={leadId}

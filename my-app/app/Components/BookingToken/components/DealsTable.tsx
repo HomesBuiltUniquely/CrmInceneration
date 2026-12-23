@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
-import type { BookingStatus, BookingTokenTab, DealRow, FinanceReviewStatus, TokenStatus } from "../types";
+import type { BookingTokenTab, DealRow, FinanceReviewStatus } from "../types";
 import {
   financeReviewBadgeClass,
   financeReviewLabel,
@@ -20,6 +20,7 @@ import {
   approveBookingTokenCancellation,
   cancelBookingTokenDeal,
   convertBookingTokenDeal,
+  retryBookingDesignSync,
   rejectBookingTokenCancellation,
   resubmitBookingTokenCancellation,
 } from "@/lib/booking-done-api";
@@ -27,7 +28,11 @@ import type { BookingTokenCancelInput } from "@/lib/booking-done-api";
 import { CRM_ROLE_STORAGE_KEY, normalizeRole } from "@/lib/auth/api";
 import { deleteBookingTokenForLead } from "@/lib/booking-token-delete";
 import { canSuperAdminDeleteBookingTokenDeal } from "@/lib/booking-token-cancellation";
-import { resolveShowCancellationButton } from "@/lib/booking-token-listing-type";
+import {
+  dealLevelLabel,
+  dealLevelTone,
+  resolveShowCancellationButton,
+} from "@/lib/booking-token-listing-type";
 import { persistClosedWonBookingDoneMilestone } from "@/lib/closed-won-customer-milestone";
 import { restoreBookingTokenCancellation } from "@/lib/cancellation-milestone";
 import { isCrmLeadType } from "@/lib/crm-lead-endpoints";
@@ -46,6 +51,26 @@ import {
   bookingTokenProjectAmountColumnHeader,
   resolveBookingTokenProjectAmount,
 } from "@/lib/booking-token-project-amount";
+import { formatBookingDateDisplay } from "@/lib/booking-token-display-format";
+import {
+  canCorrectDealAmount,
+  canEditDealBookingDate,
+  canEditDealQuote,
+} from "@/lib/booking-token-edit-permissions";
+import { notifyBookingTokenDealEdited } from "@/lib/booking-token-edit-api";
+import { EditableCell } from "./EditPencilButton";
+import EditBookingDateModal from "./EditBookingDateModal";
+import ChangeDealQuoteModal from "./ChangeDealQuoteModal";
+import CorrectPaymentAmountModal from "./CorrectPaymentAmountModal";
+
+/** Lock chip only for roles that would otherwise see a pencil (Super Admin / Sales Admin). */
+function editLockHint(row: DealRow, viewerCanEditMoney: boolean): string | null {
+  if (!viewerCanEditMoney || row.listingType !== "token") return null;
+  if (row.easebuzzLocked) {
+    return "Easebuzz online payment received — quote, amount and proof are locked.";
+  }
+  return null;
+}
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 40, 50] as const;
 type DealsPageSize = (typeof PAGE_SIZE_OPTIONS)[number];
@@ -103,6 +128,12 @@ function buildTableColumns(
       headClassName: HEAD_CELL,
     },
     {
+      id: "bookingDate",
+      header: "Booking Date",
+      width: "124px",
+      headClassName: HEAD_CELL,
+    },
+    {
       id: "dealValue",
       header: bookingTokenProjectAmountColumnHeader(tab),
       width: "118px",
@@ -133,21 +164,15 @@ function buildTableColumns(
 
   cols.push(
     {
-      id: "token",
-      header: "Token",
-      width: "80px",
-      headClassName: STATUS_HEAD,
-    },
-    {
-      id: "booking",
-      header: "Booking",
-      width: "88px",
+      id: "status",
+      header: "Status",
+      width: "96px",
       headClassName: STATUS_HEAD,
     },
     {
       id: "finance",
       header: "Finance",
-      width: "88px",
+      width: "118px",
       headClassName: STATUS_HEAD,
     },
     {
@@ -212,6 +237,7 @@ function renderDealCell(
     highlighted: boolean;
     nowMs: number;
     isSuperAdmin: boolean;
+    viewerCanEditMoney: boolean;
     approveSubmitting: boolean;
     rowIndex: number;
     onView: (row: DealRow) => void;
@@ -223,6 +249,13 @@ function renderDealCell(
     onRejectCancellation: (row: DealRow) => void;
     onRestore: (row: DealRow) => void;
     onResubmit: (row: DealRow) => void;
+    onEditBookingDate: (row: DealRow) => void;
+    onEditQuote: (row: DealRow) => void;
+    onCorrectAmount: (row: DealRow) => void;
+    onResendDesign: (row: DealRow) => void;
+    designSyncBusyId: string | null;
+    designSyncFailedId: string | null;
+    designSyncError: string;
     actionBusyId: string | null;
   },
 ): ReactNode {
@@ -244,15 +277,7 @@ function renderDealCell(
               <span className="truncate text-[13px] font-semibold tracking-[-0.01em] text-[var(--bt-text)]">
                 {row.customer}
               </span>
-              {row.listingType === "cancel" ? (
-                <span className="shrink-0 rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wide text-red-700">
-                  Cancel
-                </span>
-              ) : row.listingType === "booking" ? (
-                <span className="shrink-0 rounded-full border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wide text-blue-700">
-                  Booking
-                </span>
-              ) : row.fromBookingDone ? (
+              {row.fromBookingDone ? (
                 <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wide text-emerald-700">
                   Done
                 </span>
@@ -273,6 +298,17 @@ function renderDealCell(
           ) : null}
         </>
       );
+    case "bookingDate":
+      return (
+        <EditableCell
+          editLabel="Change booking date"
+          onEdit={canEditDealBookingDate(row) ? () => opts.onEditBookingDate(row) : undefined}
+        >
+          <span className="text-xs tabular-nums text-[var(--bt-text)]">
+            {formatBookingDateDisplay(row.bookingDate)}
+          </span>
+        </EditableCell>
+      );
     case "dealValue": {
       // Full project amount (tokenAmount / bookingAmount) — never tenPercentAmount.
       const projectAmount = resolveBookingTokenProjectAmount({
@@ -282,29 +318,44 @@ function renderDealCell(
         dealValue: row.dealValueAmount,
       });
       return (
-        <span className="font-semibold">
-          {formatQuoteAmount(projectAmount) || row.dealValue}
-        </span>
+        <EditableCell
+          align="end"
+          editLabel="Change quote"
+          onEdit={canEditDealQuote(row) ? () => opts.onEditQuote(row) : undefined}
+          locked={editLockHint(row, opts.viewerCanEditMoney)}
+        >
+          <span className="font-semibold">
+            {formatQuoteAmount(projectAmount) || row.dealValue}
+          </span>
+        </EditableCell>
       );
     }
     case "received":
-      return row.preBooking;
+      return (
+        <EditableCell
+          align="end"
+          editLabel="Correct payment amount"
+          onEdit={canCorrectDealAmount(row) ? () => opts.onCorrectAmount(row) : undefined}
+        >
+          {row.preBooking}
+        </EditableCell>
+      );
     case "tenPercent":
       return <span className="text-[var(--bt-muted)]">{row.tenPercentTarget}</span>;
     case "remaining":
       return opts.showRemainingColumn ? (
         <span className="font-semibold">{row.remaining}</span>
       ) : null;
-    case "token":
-      return <TokenBadge status={row.tokenStatus} />;
-    case "booking":
-      return <BookingStatusText status={row.bookingStatus} />;
+    case "status":
+      return <DealStatusBadge row={row} />;
     case "finance":
       return (
-        <FinanceReviewBadge
-          status={row.financeReviewStatus}
-          remainingAmount={row.remainingAmount}
-          rejectReason={row.financeRejectReason}
+        <FinanceDesignCell
+          row={row}
+          isSuperAdmin={opts.isSuperAdmin}
+          busy={opts.designSyncBusyId === row.id}
+          error={opts.designSyncFailedId === row.id ? opts.designSyncError : ""}
+          onResend={() => opts.onResendDesign(row)}
         />
       );
     case "action":
@@ -344,7 +395,7 @@ function dealCellClassName(columnId: string, stickyBg: string, highlighted: bool
       columnId === "tenPercent" ? " text-[var(--bt-muted)]" : ""
     }`;
   }
-  if (columnId === "token" || columnId === "booking" || columnId === "finance") {
+  if (columnId === "status" || columnId === "finance") {
     return STATUS_CELL;
   }
   return BODY_CELL;
@@ -359,42 +410,73 @@ type Props = {
   onConvertedToBooking?: () => void;
 };
 
-function TokenBadge({ status }: { status: TokenStatus }) {
-  if (status === "issued") {
-    return (
-      <span className="inline-flex items-center gap-0.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[9px] font-bold uppercase text-emerald-700">
-        <span className="text-emerald-600">✓</span> Issued
-      </span>
-    );
-  }
-  if (status === "pending") {
-    return (
-      <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9px] font-bold uppercase text-amber-700">
-        Token
-      </span>
-    );
-  }
+function DealStatusBadge({ row }: { row: DealRow }) {
+  const label = dealLevelLabel(row);
+  const tone = dealLevelTone(row);
+  const toneClass =
+    tone === "booking"
+      ? "border-blue-200 bg-blue-50 text-blue-700"
+      : tone === "cancel"
+        ? "border-red-200 bg-red-50 text-red-700"
+        : "border-amber-200 bg-amber-50 text-amber-700";
   return (
-    <span className="inline-flex items-center gap-0.5 rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[9px] font-bold uppercase text-orange-700">
-      <span className="h-2.5 w-2.5 animate-spin rounded-full border-2 border-orange-300 border-t-orange-600" />
-      Minting
+    <span
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide ${toneClass}`}
+    >
+      {label}
     </span>
   );
 }
 
-function BookingStatusText({ status }: { status: BookingStatus }) {
-  if (status === "cancelled") {
-    return <span className="text-[10px] font-bold uppercase text-red-600">Cancelled</span>;
-  }
-  if (status === "pending_cancellation") {
+function needsDesignResend(row: DealRow): boolean {
+  return (
+    row.listingType === "booking" &&
+    String(row.designSyncStatus ?? "").trim().toUpperCase() === "PENDING"
+  );
+}
+
+function FinanceDesignCell({
+  row,
+  isSuperAdmin,
+  busy,
+  error,
+  onResend,
+}: {
+  row: DealRow;
+  isSuperAdmin: boolean;
+  busy: boolean;
+  error: string;
+  onResend: () => void;
+}) {
+  if (isSuperAdmin && needsDesignResend(row)) {
     return (
-      <span className="text-[10px] font-bold uppercase text-amber-700">Pending cancel</span>
+      <div className="flex flex-col items-start gap-1" onClick={(event) => event.stopPropagation()}>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={(event) => {
+            event.stopPropagation();
+            onResend();
+          }}
+          className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-sky-700 hover:border-sky-300 hover:bg-sky-100 disabled:opacity-60"
+        >
+          {busy ? "Sending" : "Sent"}
+        </button>
+        {error ? (
+          <span className="max-w-[108px] text-[9px] font-medium leading-tight text-red-600">
+            {error}
+          </span>
+        ) : null}
+      </div>
     );
   }
-  if (status === "confirmed") {
-    return <span className="text-[10px] font-bold uppercase text-emerald-600">Confirmed</span>;
-  }
-  return <span className="text-[10px] font-bold uppercase text-orange-600">In Progress</span>;
+  return (
+    <FinanceReviewBadge
+      status={row.financeReviewStatus}
+      remainingAmount={row.remainingAmount}
+      rejectReason={row.financeRejectReason}
+    />
+  );
 }
 
 function FinanceReviewBadge({
@@ -694,6 +776,12 @@ export default function DealsTable({
     normalizeDealsPageSize(BOOKING_TOKEN_DEALS_PAGE_SIZE),
   );
   const [convertNotice, setConvertNotice] = useState("");
+  const [editDateTarget, setEditDateTarget] = useState<DealRow | null>(null);
+  const [editQuoteTarget, setEditQuoteTarget] = useState<DealRow | null>(null);
+  const [editAmountTarget, setEditAmountTarget] = useState<DealRow | null>(null);
+  const [designSyncBusyId, setDesignSyncBusyId] = useState<string | null>(null);
+  const [designSyncFailedId, setDesignSyncFailedId] = useState<string | null>(null);
+  const [designSyncError, setDesignSyncError] = useState("");
 
   useEffect(() => {
     const t = window.setTimeout(() => setTabSearch(tabSearchInput.trim()), 300);
@@ -705,15 +793,21 @@ export default function DealsTable({
   }, []);
 
   const isSuperAdmin = isSuperAdminRole(viewerRole);
+  const viewerCanEditMoney = isSuperAdmin || viewerRole === "SALES_ADMIN";
 
   const displayRows = useMemo(
     () => applyCancellationWindow(filterDealRowsForTab(rows, tab), nowMs),
     [rows, tab, nowMs],
   );
 
-  /** Remaining toward 10% only matters for token-stage deals. */
+  /** Token rows, plus converted 9.9% buffer bookings that still owe a shortfall to Finance. */
   const showRemainingColumn = useMemo(
-    () => displayRows.some((row) => row.listingType === "token"),
+    () =>
+      displayRows.some(
+        (row) =>
+          row.listingType === "token" ||
+          (row.listingType === "booking" && row.remainingAmount > 0),
+      ),
     [displayRows],
   );
 
@@ -763,6 +857,22 @@ export default function DealsTable({
       setLoading(false);
     }
   }, [tab, dateFilter, dealFilters, tabSearch, page, pageSize]);
+
+  const handleDealEdited = useCallback(
+    (row: DealRow) => {
+      setEditDateTarget(null);
+      setEditQuoteTarget(null);
+      setEditAmountTarget(null);
+      void loadDeals();
+      onDealsChanged?.();
+      notifyBookingTokenDealEdited({
+        recordId: row.id,
+        leadType: row.leadType,
+        leadId: String(row.leadId),
+      });
+    },
+    [loadDeals, onDealsChanged],
+  );
 
   useEffect(() => {
     setPage(0);
@@ -847,15 +957,19 @@ export default function DealsTable({
       await loadDeals();
       onDealsChanged?.();
       onConvertedToBooking?.();
-      const mode = String(result.financeHandlingMode ?? "").toUpperCase();
-      if (mode === "AUTO_APPROVED") {
-        setConvertNotice(
-          "Converted. Finance auto-approved via online payment — Design stage moved toward 10–20%.",
-        );
-      } else if (mode === "MANUAL_QUEUE") {
-        setConvertNotice(
-          "Converted. Awaiting Design finance approval (offline / proofs or mixed payments).",
-        );
+      if (result.designSyncError?.trim()) {
+        setConvertNotice("Converted. Design Module is down. Try again later.");
+      } else {
+        const mode = String(result.financeHandlingMode ?? "").toUpperCase();
+        if (mode === "AUTO_APPROVED") {
+          setConvertNotice(
+            "Converted. Finance auto-approved via online payment — Design stage moved toward 10–20%.",
+          );
+        } else if (mode === "MANUAL_QUEUE") {
+          setConvertNotice(
+            "Converted. Awaiting Design finance approval (offline / proofs or mixed payments).",
+          );
+        }
       }
     } catch (error) {
       setConvertError(error instanceof Error ? error.message : "Unable to convert to booking.");
@@ -864,6 +978,25 @@ export default function DealsTable({
       setConvertSubmitting(false);
     }
   }, [convertTarget, loadDeals, onConvertedToBooking, onDealsChanged]);
+
+  const handleResendDesign = useCallback(
+    async (row: DealRow) => {
+      setDesignSyncBusyId(row.id);
+      setDesignSyncFailedId(null);
+      setDesignSyncError("");
+      try {
+        await retryBookingDesignSync(row.id);
+        await loadDeals();
+        onDealsChanged?.();
+      } catch {
+        setDesignSyncFailedId(row.id);
+        setDesignSyncError("Design Module is down. Try again later.");
+      } finally {
+        setDesignSyncBusyId(null);
+      }
+    },
+    [loadDeals, onDealsChanged],
+  );
 
   const handleConfirmDelete = useCallback(async () => {
     if (!deleteTarget) return;
@@ -1009,6 +1142,24 @@ export default function DealsTable({
           void loadDeals();
           onDealsChanged?.();
         }}
+      />
+      <EditBookingDateModal
+        open={editDateTarget != null}
+        deal={editDateTarget}
+        onClose={() => setEditDateTarget(null)}
+        onSaved={handleDealEdited}
+      />
+      <ChangeDealQuoteModal
+        open={editQuoteTarget != null}
+        deal={editQuoteTarget}
+        onClose={() => setEditQuoteTarget(null)}
+        onSaved={handleDealEdited}
+      />
+      <CorrectPaymentAmountModal
+        open={editAmountTarget != null}
+        deal={editAmountTarget}
+        onClose={() => setEditAmountTarget(null)}
+        onSaved={handleDealEdited}
       />
       <CancelDealConfirmModal
         open={cancelTarget != null}
@@ -1160,6 +1311,7 @@ export default function DealsTable({
                   highlighted: Boolean(highlighted),
                   nowMs,
                   isSuperAdmin,
+                  viewerCanEditMoney,
                   approveSubmitting,
                   rowIndex: page * pageSize + index + 1,
                   onView: (dealRow: DealRow) => openPanel(dealRow, "view"),
@@ -1171,6 +1323,13 @@ export default function DealsTable({
                   onRejectCancellation: setRejectTarget,
                   onRestore: (dealRow: DealRow) => void handleRestoreDeal(dealRow),
                   onResubmit: (dealRow: DealRow) => void handleResubmitDeal(dealRow),
+                  onEditBookingDate: setEditDateTarget,
+                  onEditQuote: setEditQuoteTarget,
+                  onCorrectAmount: setEditAmountTarget,
+                  onResendDesign: (dealRow: DealRow) => void handleResendDesign(dealRow),
+                  designSyncBusyId,
+                  designSyncFailedId,
+                  designSyncError,
                   actionBusyId,
                 };
                 return (

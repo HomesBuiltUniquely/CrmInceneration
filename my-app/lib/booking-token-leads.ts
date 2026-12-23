@@ -37,6 +37,7 @@ import type {
 } from "@/app/Components/BookingToken/types";
 import { displayDash, normalizeBookingCalendarDate } from "@/lib/booking-token-display-format";
 import { resolveBookingTokenProjectAmount } from "@/lib/booking-token-project-amount";
+import { readBookingTokenEditFlags } from "@/lib/booking-token-edit-permissions";
 
 export const RECENT_LEDGER_ITEM_LIMIT = 5;
 export const RECENT_LEDGER_DEALS_FETCH = 20;
@@ -355,6 +356,10 @@ export function bookingTokenDealToDealRow(deal: BookingTokenDeal): DealRow {
     financeReviewAt: deal.financeReviewAt ?? null,
     financeReviewBy: deal.financeReviewBy ?? null,
     financeRejectReason: deal.financeRejectReason ?? null,
+    designSyncStatus:
+      readOptionalDealString(deal, "designSyncStatus", "design_sync_status") ??
+      deal.designSyncStatus ??
+      null,
     submittedByName: deal.submittedByName ?? null,
     submittedByRole: deal.submittedByRole ?? null,
     cancellationApprovalStatus,
@@ -412,6 +417,7 @@ export function bookingTokenDealToDealRow(deal: BookingTokenDeal): DealRow {
     canApproveCancellation: Boolean(deal.canApproveCancellation),
     canRestoreBookingTokenCancellation: Boolean(deal.canRestoreBookingTokenCancellation),
     canResubmitBookingTokenCancellation: Boolean(deal.canResubmitBookingTokenCancellation),
+    ...readBookingTokenEditFlags(raw),
   };
 }
 

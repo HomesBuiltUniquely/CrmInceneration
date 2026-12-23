@@ -545,65 +545,17 @@ export function notifyPaymentLinkUpdated(
   );
 }
 
-/** Hide Mark as Won while link active, paid, expired (until delete), or hold flag set. */
+/**
+ * Hide Mark as Won only while a payment link is still open
+ * (pending or created, not delivered).
+ * An expired link, a paid flag, or a "stage changed" activity must not hide it
+ * when the lead is still in Decision, Experience & Design, or Closed.
+ */
 export function doesPaymentLinkBlockMarkAsWon(
   leadType: string,
   leadId: string,
-  activities?: Array<{ rawActivityType?: string | null }> | null,
+  _activities?: Array<{ rawActivityType?: string | null }> | null,
 ): boolean {
-  if (readCachedPaymentLinkAttempt(leadType, leadId)) return true;
-  if (readPaymentLinkOnlineSuccess(leadType, leadId)) return true;
-  if (readPaymentLinkHoldMarkAsWon(leadType, leadId)) return true;
-  return doesPaymentLinkHistoryBlockMarkAsWon(activities);
+  return Boolean(readCachedPaymentLinkAttempt(leadType, leadId));
 }
 
-function normalizeHoldActivityKey(raw?: string | null): string {
-  return String(raw ?? "")
-    .toUpperCase()
-    .replace(/\s+/g, "_");
-}
-
-const MARK_AS_WON_RELEASE_ACTIVITY = new Set([
-  "BOOKING_PAYMENT_LINK_DELETED",
-  "BOOKING_PAYMENT_LINK_CANCELLED",
-  "BOOKING_PAYMENT_SWITCH_OFFLINE",
-  "LINK_DELETED",
-  "LINK_CANCELLED",
-  "SWITCH_OFFLINE",
-]);
-
-/** After refresh: only expire/paid keep Mark as Won hidden without an explicit delete. */
-const MARK_AS_WON_HISTORY_BLOCK_ACTIVITY = new Set([
-  "BOOKING_PAYMENT_EXPIRED",
-  "BOOKING_PAYMENT_PAID",
-  "BOOKING_PAYMENT_STAGE",
-  "EXPIRED",
-  "PAID",
-  "STAGE",
-]);
-
-function doesPaymentLinkHistoryBlockMarkAsWon(
-  activities?: Array<{ rawActivityType?: string | null }> | null,
-): boolean {
-  if (!activities?.length) return false;
-  for (const activity of activities) {
-    const key = normalizeHoldActivityKey(activity.rawActivityType);
-    if (!key) continue;
-    const isPayment =
-      key.startsWith("BOOKING_PAYMENT_") ||
-      key.startsWith("PAYMENT_LINK_") ||
-      key === "LINK_SENT" ||
-      key === "LINK_DELETED" ||
-      key === "LINK_CANCELLED" ||
-      key === "SWITCH_OFFLINE" ||
-      key === "EXPIRED" ||
-      key === "PAID" ||
-      key === "STAGE";
-    if (!isPayment) continue;
-    if (MARK_AS_WON_RELEASE_ACTIVITY.has(key)) return false;
-    if (MARK_AS_WON_HISTORY_BLOCK_ACTIVITY.has(key)) return true;
-    // SENT / copied / etc. — live hold + banner cover the active session
-    return false;
-  }
-  return false;
-}

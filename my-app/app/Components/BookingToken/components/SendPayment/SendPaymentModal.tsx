@@ -149,7 +149,7 @@ export default function SendPaymentModal({
   const node = (
     <>
       <div
-        className={`sp-backdrop fixed inset-0 z-[200] bg-black/25 backdrop-blur-[2px] ${
+        className={`sp-backdrop fixed inset-0 z-[200] bg-slate-900/35 backdrop-blur-[8px] ${
           entered ? "opacity-100" : "opacity-0"
         }`}
         style={{ top: 0, right: 0, bottom: 0, left: 0 }}
