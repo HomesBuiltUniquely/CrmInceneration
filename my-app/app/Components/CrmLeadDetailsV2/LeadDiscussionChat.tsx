@@ -426,7 +426,15 @@ export default function LeadDiscussionChat({
       if (!res.ok) throw new Error(data.error || data.message || "Could not load the chat.");
       loadedRef.current = true;
       setError("");
-      applyThread(data, scroll);
+      applyThread(
+        {
+          ...data,
+          messages: Array.isArray(data.messages) ? data.messages : [],
+          pins: Array.isArray(data.pins) ? data.pins : [],
+          searchResults: Array.isArray(data.searchResults) ? data.searchResults : [],
+        },
+        scroll,
+      );
       if (socketRef.current?.readyState === WebSocket.OPEN) {
         wsCapsRef.current.seen = true;
         if (viewingRef.current) emitSeenForThread(data, threadKey);
@@ -639,7 +647,15 @@ export default function LeadDiscussionChat({
           setLive(true);
           typingActiveRef.current = false;
           markThreadLoaded();
-          applyThread(data.thread, viewingRef.current);
+          applyThread(
+            {
+              ...data.thread,
+              messages: Array.isArray(data.thread.messages) ? data.thread.messages : [],
+              pins: Array.isArray(data.thread.pins) ? data.thread.pins : [],
+              searchResults: Array.isArray(data.thread.searchResults) ? data.thread.searchResults : [],
+            },
+            viewingRef.current,
+          );
           return;
         }
         if (data.type === "seen" && data.userId && Array.isArray(data.messageIds)) {
@@ -1224,7 +1240,7 @@ export default function LeadDiscussionChat({
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-bold text-[var(--crm-text-primary)]">Lead discussion</p>
           <p className="text-[11px] text-[var(--crm-text-muted)]">
-            One shared thread for this lead
+            A shared conversation space for team communication and lead updates.
             {visibleCount ? ` · ${visibleCount} message${visibleCount === 1 ? "" : "s"}` : ""}
             {live ? " · Live" : " · Reconnecting"}
             {" · "}

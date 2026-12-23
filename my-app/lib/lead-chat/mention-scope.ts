@@ -7,6 +7,7 @@ function mentionUserRoleKey(user: MentionUser): string {
   if (normalized) return normalized;
   const lower = raw.toLowerCase();
   if (lower.includes("super admin")) return "SUPER_ADMIN";
+  if (lower.includes("sales admin")) return "SALES_ADMIN";
   if (lower.includes("leads manager") || lower.includes("sales manager") || lower === "manager") {
     return "SALES_MANAGER";
   }
@@ -16,6 +17,10 @@ function mentionUserRoleKey(user: MentionUser): string {
 
 function isSuperAdminRole(role: string): boolean {
   return role === "SUPER_ADMIN";
+}
+
+function isSalesAdminRole(role: string): boolean {
+  return role === "SALES_ADMIN";
 }
 
 function isSalesManagerRole(role: string): boolean {
@@ -40,12 +45,13 @@ function excludeSelf(users: MentionUser[], viewer?: { id?: string; username?: st
 function hierarchyRank(user: MentionUser): number {
   const role = mentionUserRoleKey(user);
   if (isSuperAdminRole(role)) return 0;
-  if (isSalesManagerRole(role)) return 1;
-  if (isSalesExecutiveRole(role)) return 2;
+  if (isSalesAdminRole(role)) return 1;
+  if (isSalesManagerRole(role)) return 2;
+  if (isSalesExecutiveRole(role)) return 3;
   return 99;
 }
 
-/** Super Admin → Sales Manager → Sales Executive (discussion audience order). */
+/** Super Admin → Sales Admin → Sales Manager → Sales Executive (discussion audience order). */
 export function sortDiscussionStakeholders(users: MentionUser[]): MentionUser[] {
   return [...users].sort((left, right) => {
     const byRank = hierarchyRank(left) - hierarchyRank(right);
@@ -74,7 +80,10 @@ export function filterMentionUsersForViewer(
   const scoped = users.filter((user) => {
     const role = mentionUserRoleKey(user);
     return (
-      isSuperAdminRole(role) || isSalesManagerRole(role) || isSalesExecutiveRole(role)
+      isSuperAdminRole(role) ||
+      isSalesAdminRole(role) ||
+      isSalesManagerRole(role) ||
+      isSalesExecutiveRole(role)
     );
   });
   return sortDiscussionStakeholders(
@@ -87,5 +96,5 @@ export function filterMentionUsersForViewer(
 
 /** @deprecated kept for callers that only need the role allow-check */
 export function allowedMentionRoleKeysForViewer(_viewerRoleKey: string): Set<string> | null {
-  return new Set(["SUPER_ADMIN", "SALES_MANAGER", "MANAGER", "LEADS_MANAGER", "SALES_EXECUTIVE"]);
+  return new Set(["SUPER_ADMIN", "SALES_ADMIN", "SALES_MANAGER", "MANAGER", "LEADS_MANAGER", "SALES_EXECUTIVE"]);
 }
