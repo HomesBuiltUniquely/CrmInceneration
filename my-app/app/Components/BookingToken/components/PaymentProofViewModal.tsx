@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCrmAuthHeaders } from "@/lib/crm-client-auth";
+import { usePopupOriginZoom } from "@/lib/popup-origin-zoom";
 
 type Props = {
   open: boolean;
@@ -22,6 +23,7 @@ export default function PaymentProofViewModal({
   previewUrl: previewUrlProp,
   viewHref,
 }: Props) {
+  const panelRef = useRef<HTMLDivElement>(null);
   const blobUrlRef = useRef("");
   const ownsBlobRef = useRef(false);
 
@@ -112,10 +114,12 @@ export default function PaymentProofViewModal({
     };
   }, [open, previewUrlProp, viewHref]);
 
+  const { closeWithZoom } = usePopupOriginZoom(open, panelRef);
+
   const closePanel = useCallback(() => {
     setEntered(false);
-    window.setTimeout(() => onClose(), 220);
-  }, [onClose]);
+    closeWithZoom(onClose, 220);
+  }, [closeWithZoom, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -142,7 +146,8 @@ export default function PaymentProofViewModal({
       />
 
       <div
-        className={`fixed inset-3 z-[115] flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0f172a] shadow-2xl transition-all duration-300 sm:inset-4 md:inset-6 ${
+        ref={panelRef}
+        className={`fixed inset-3 z-[115] flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0f172a] shadow-2xl transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] sm:inset-4 md:inset-6 ${
           entered ? "scale-100 opacity-100" : "scale-[0.97] opacity-0"
         }`}
         role="dialog"

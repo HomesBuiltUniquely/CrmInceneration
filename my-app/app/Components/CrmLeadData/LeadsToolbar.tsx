@@ -276,6 +276,8 @@ type LeadsToolbarProps = {
   totalLeadsSecondaryTitle?: string;
   /** SALES_ADMIN / SUPER_ADMIN: "X (Y rows)" on Total Leads pill. */
   adminTotalLeadsDisplay?: { uniquePrimary: number; totalRows: number };
+  /** Journey total still loading — show "—" instead of an interim pool count. */
+  totalLeadsPending?: boolean;
   /** SUPER_ADMIN search only: separate Sales / Presales pool match counts. */
   superAdminSearchPoolTotals?: { sales: number; presales: number };
   /** SUPER_ADMIN only: sales + presales per-source counts for pool toggle. */
@@ -355,6 +357,7 @@ export default function LeadsToolbar({
   totalLeadsSecondaryOverride,
   totalLeadsSecondaryTitle,
   adminTotalLeadsDisplay,
+  totalLeadsPending = false,
   superAdminSearchPoolTotals,
   crossPoolLeadTypeCounts,
   superAdminCrossPoolSearchActive = false,
@@ -850,7 +853,7 @@ export default function LeadsToolbar({
                       : undefined
                   }
                   value={
-                    loading
+                    loading || totalLeadsPending
                       ? "—"
                       : totalLeadsPillLabel ??
                         (totalLeadsPillPrimary === undefined
@@ -858,7 +861,10 @@ export default function LeadsToolbar({
                           : totalLeadsPillPrimary.toLocaleString())
                   }
                   secondaryValue={
-                    showAdminCustomersRowsPill || loading || totalLeadsPillSecondary === undefined
+                    showAdminCustomersRowsPill ||
+                    loading ||
+                    totalLeadsPending ||
+                    totalLeadsPillSecondary === undefined
                       ? undefined
                       : totalLeadsPillSecondary.toLocaleString()
                   }

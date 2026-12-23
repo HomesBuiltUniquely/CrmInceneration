@@ -47,7 +47,7 @@ import {
   resolveEffectiveDateField,
 } from "@/lib/crm-date-field-filter";
 import { hubLeadTypeForFilterKey } from "@/lib/ivr-lead-source";
-import { milestoneCountsFromLeads } from "@/lib/admin-leads-api";
+import { milestoneCountsFromLeads, toCanonicalSalesMilestone } from "@/lib/admin-leads-api";
 
 /**
  * Coalesce concurrent identical presales merges (table + heatmap + insight)
@@ -269,18 +269,22 @@ async function augmentMergeSourceCounts(
   }
 }
 
+const PRESALES_STAGE_KEYS = new Set(["fresh data", "data discovery", "data conversion"]);
+const SALES_LEAD_PHASES = new Set(["Fresh Lead", "Discovery", "Connection"]);
+
+/**
+ * Lead + Opportunity over the same journey buckets as the heatmap: every sales row
+ * lands in one phase (blank / legacy stage → Fresh Lead), so lead + opportunity
+ * equals the row count and matches Total Leads.
+ */
 function computeSummaryTotals(leads: ApiLead[]): LeadSummaryTotals {
   let lead = 0;
   let opportunity = 0;
   for (const item of leads) {
-    const stage = crmLeadTopLevelStage(item).trim().toLowerCase();
-    if (stage === "fresh lead" || stage === "discovery" || stage === "connection") {
-      lead += 1;
-      continue;
-    }
-    if (stage === "experience & design" || stage === "decision" || stage === "closed") {
-      opportunity += 1;
-    }
+    const raw = crmLeadTopLevelStage(item).trim();
+    if (PRESALES_STAGE_KEYS.has(raw.toLowerCase())) continue;
+    if (SALES_LEAD_PHASES.has(toCanonicalSalesMilestone(raw))) lead += 1;
+    else opportunity += 1;
   }
   return { lead, opportunity };
 }

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { DealRow } from "@/app/Components/BookingToken/types";
+import { usePopupOriginZoom } from "@/lib/popup-origin-zoom";
 
 type Props = {
   open: boolean;
@@ -22,12 +23,24 @@ export default function RejectCancellationModal({
 }: Props) {
   const [reason, setReason] = useState("");
   const [localError, setLocalError] = useState("");
+  const [leaving, setLeaving] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const { closeWithZoom } = usePopupOriginZoom(open && Boolean(deal), panelRef);
 
   useEffect(() => {
     if (!open) return;
     setReason("");
     setLocalError("");
   }, [open, deal?.id]);
+
+  const handleClose = useCallback(() => {
+    if (submitting) return;
+    setLeaving(true);
+    closeWithZoom(() => {
+      setLeaving(false);
+      onClose();
+    });
+  }, [submitting, closeWithZoom, onClose]);
 
   if (!open || !deal) return null;
 
@@ -45,14 +58,16 @@ export default function RejectCancellationModal({
   return (
     <>
       <div
-        className="fixed inset-0 z-[120] bg-black/25 backdrop-blur-[2px]"
-        onClick={() => {
-          if (!submitting) onClose();
-        }}
+        className={`bt-edit-backdrop fixed inset-0 z-[120] bg-black/25 backdrop-blur-[2px] ${
+          leaving ? "bt-edit-backdrop-leaving" : ""
+        }`}
+        onClick={handleClose}
         aria-hidden="true"
       />
+      <div className="pointer-events-none fixed inset-0 z-[125] flex items-center justify-center p-4">
       <div
-        className="fixed left-1/2 top-1/2 z-[125] w-[min(440px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--bt-border)] bg-white p-5 shadow-2xl"
+        ref={panelRef}
+        className="bt-edit-modal pointer-events-auto w-[min(440px,calc(100vw-2rem))] rounded-xl border border-[var(--bt-border)] bg-white p-5 shadow-2xl"
         role="dialog"
         aria-modal="true"
         aria-label="Reject cancellation request"
@@ -94,7 +109,7 @@ export default function RejectCancellationModal({
         <div className="mt-4 flex justify-end gap-2">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             disabled={submitting}
             className="bt-btn bt-btn-modal bt-btn-modal-secondary disabled:opacity-60"
           >
@@ -109,6 +124,7 @@ export default function RejectCancellationModal({
             {submitting ? "Rejecting…" : "Reject request"}
           </button>
         </div>
+      </div>
       </div>
     </>
   );

@@ -68,26 +68,78 @@ function isPlaceholderSource(value: string): boolean {
   );
 }
 
-export function getLeadDisplayName(lead: AnyLead): string {
-  const dynamic = obj(lead.dynamicFields);
-  const top =
-    pick(
-      lead.name,
-      lead.fullName,
-      lead.customerName,
-      lead.displayName,
-      lead.userName,
-      lead.firstName,
-    ) ||
-    pick(
-      dynamic.customerName,
-      dynamic.custom_Contact_s_Public_Display_Name,
-      dynamic.name,
-      dynamic.fullName,
-    );
+/** UI placeholders ("—", "-", "N/A") that were saved back as a customer name. */
+export function isPlaceholderLeadName(value: unknown): boolean {
+  if (typeof value !== "string") return true;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (/^[\s\-–—_.]+$/.test(trimmed)) return true;
+  const lower = trimmed.toLowerCase();
+  return ["n/a", "na", "none", "null", "undefined", "unknown", "no name"].includes(lower);
+}
 
-  if (top) return top;
-  const id = pick(lead.id, lead.leadId);
+function pickName(...vals: unknown[]): string {
+  for (const v of vals) {
+    if (typeof v === "string" && !isPlaceholderLeadName(v)) return v.trim();
+  }
+  return "";
+}
+
+function joinFirstLast(record: Record<string, unknown>): string {
+  const first = pickName(record.firstName, record.first_name);
+  const last = pickName(record.lastName, record.last_name);
+  return [first, last].filter(Boolean).join(" ");
+}
+
+function nameFromRecord(record: Record<string, unknown>): string {
+  return (
+    pickName(
+      record.name,
+      record.fullName,
+      record.full_name,
+      record.customerName,
+      record.customer_name,
+      record.displayName,
+      record.contactName,
+      record.clientName,
+      record.leadName,
+      record.custom_Contact_s_Public_Display_Name,
+    ) || joinFirstLast(record)
+  );
+}
+
+const CUSTOMER_NAME_KEY = /(customer|contact|client|full|lead).*name|name.*(customer|contact|client)/;
+
+function customerNameByKeyScan(record: Record<string, unknown>): string {
+  for (const [key, value] of Object.entries(record)) {
+    const nk = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!CUSTOMER_NAME_KEY.test(nk)) continue;
+    const name = pickName(value);
+    if (name) return name;
+  }
+  return "";
+}
+
+/** Real customer name, or "" when the lead only carries placeholders. */
+export function getLeadCustomerName(lead: AnyLead): string {
+  const dynamic = obj(lead.dynamicFields);
+  return (
+    nameFromRecord(lead) ||
+    nameFromRecord(dynamic) ||
+    nameFromRecord(obj(lead.customer)) ||
+    nameFromRecord(obj(lead.contact)) ||
+    nameFromRecord(obj(lead.client)) ||
+    customerNameByKeyScan(dynamic) ||
+    pickName(lead.userName)
+  );
+}
+
+export function getLeadDisplayName(lead: AnyLead): string {
+  const name = getLeadCustomerName(lead);
+  if (name) return name;
+  const rawId = lead.leadId ?? lead.id;
+  const id =
+    typeof rawId === "number" ? String(rawId) : typeof rawId === "string" ? rawId.trim() : "";
   return id ? `Lead ${id}` : "—";
 }
 

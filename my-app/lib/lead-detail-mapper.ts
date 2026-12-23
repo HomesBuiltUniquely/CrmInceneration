@@ -3,11 +3,12 @@ import type { ActivityItem, ActivityType, Lead } from "@/lib/data";
 import { isCrmLeadReinquiry, parseAdditionalLeadSources } from "@/lib/lead-source-utils";
 import { isIvrCallLeadSource, isIvrLeadTypeKey } from "@/lib/ivr-lead-source";
 import {
+  getLeadCustomerName,
   getLeadDisplayEmail,
-  getLeadDisplayName,
   getLeadDisplayPhone,
   getLeadDisplayPincode,
   getLeadDisplaySource,
+  isPlaceholderLeadName,
 } from "@/lib/lead-display";
 import { applyLostReasonToDetailPayload, readLostReasonFromDetail } from "@/lib/lead-lost-fields";
 import { formatCrmDateTime } from "@/lib/date-time-format";
@@ -592,7 +593,7 @@ export function detailJsonToLead(detail: Record<string, unknown>, leadType: CrmL
     pickStr(detail, "status", "leadStatus") ||
     "—";
 
-  const name = getLeadDisplayName(detail);
+  const name = getLeadCustomerName(detail) || "—";
   const customerId =
     pickStr(detail, "customerId", "crmId", "leadRef") ||
     (detail.id !== undefined && detail.id !== null ? `CRM-${detail.id}` : "—");
@@ -904,26 +905,35 @@ export function mergeClearFloorPlanInDetail(
 
 /** Merge UI Lead + existing GET body for PUT (preserves unknown backend fields). */
 export function pickCustomerNameFromDetail(detail: Record<string, unknown>): string {
-  return pickStr(
-    detail,
-    "name",
-    "customerName",
-    "fullName",
-    "displayName",
-    "userName",
-    "firstName",
-  );
+  return getLeadCustomerName(detail);
+}
+
+/**
+ * Name to persist: the edited value when it is a real name, otherwise the real name
+ * already on the record (heals rows where "—" was saved over name/customerName/fullName).
+ */
+function resolveCustomerNameForSave(
+  editedName: string | undefined,
+  base: Record<string, unknown>,
+): string {
+  const fromRecord = getLeadCustomerName(base);
+  const edited = (editedName ?? "").trim();
+  if (isPlaceholderLeadName(edited)) return fromRecord;
+  if (/^Lead\s+\S+$/.test(edited) && !fromRecord) return "";
+  return edited;
 }
 
 export function applyCustomerNameToDetail(
   detail: Record<string, unknown>,
   name: string,
 ): Record<string, unknown> {
+  const saveName = resolveCustomerNameForSave(name, detail);
+  if (!saveName) return detail;
   return {
     ...detail,
-    name,
-    customerName: name,
-    fullName: name,
+    name: saveName,
+    customerName: saveName,
+    fullName: saveName,
   };
 }
 
@@ -945,9 +955,12 @@ export function mergeLeadIntoDetail(base: Record<string, unknown>, lead: Lead): 
     meetingType: resolvedMeetingType,
     designerName: resolvedDesignerName,
   };
-  next.name = lead.name;
-  next.customerName = lead.name;
-  next.fullName = lead.name;
+  const saveName = resolveCustomerNameForSave(lead.name, base);
+  if (saveName) {
+    next.name = saveName;
+    next.customerName = saveName;
+    next.fullName = saveName;
+  }
   next.email = lead.email;
   next.emailAddress = lead.email;
   next.mail = lead.email;
