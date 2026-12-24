@@ -114,7 +114,7 @@ import {
   type LeadDetailUiPhaseId,
   type PhaseAccessState,
 } from "@/lib/lead-detail-v2-display";
-import { resolveLeadPhoneDisplayForRole } from "@/lib/lead-display";
+import { isPlaceholderLeadName, resolveLeadPhoneDisplayForRole } from "@/lib/lead-display";
 import { formatCrmDateTime } from "@/lib/date-time-format";
 import { formatQuoteAmount } from "@/lib/crm-quote-links";
 import {
@@ -251,7 +251,7 @@ export default function NewLeadDetailPage({
                                 lead.quoteLink?.trim() ||
                                 lead.quoteSentInfo?.quoteLink ||
                                 null,
-                              customerName: lead.name?.trim() || null,
+                              customerName: isPlaceholderLeadName(lead.name) ? null : lead.name.trim(),
                             }
                           : undefined
                       }
@@ -1239,6 +1239,12 @@ function DecisionPhaseCard({ accessState }: { accessState: PhaseAccessState }) {
           return;
         }
 
+        const knownAmount = resolveQuoteAmount(latest.amount);
+        if (knownAmount != null) {
+          setFinalBudgetDisplay(formatQuoteAmount(knownAmount));
+          return;
+        }
+
         const refreshed = await refreshQuoteOptionAmount(latest);
         if (cancelled) return;
 
@@ -1265,7 +1271,7 @@ function DecisionPhaseCard({ accessState }: { accessState: PhaseAccessState }) {
   const decisionMakerOptions = useMemo(
     () =>
       buildDecisionMakerOptions(
-        lead.name ?? "",
+        isPlaceholderLeadName(lead.name) ? "" : (lead.name ?? ""),
         familyContactName,
         familyContactRelationship,
       ),
@@ -1427,7 +1433,7 @@ function LeadProfileCard() {
 
   const startContactEdit = () => {
     setContactDraft({
-      name: lead.name ?? "",
+      name: isPlaceholderLeadName(lead.name) ? "" : (lead.name ?? ""),
       phone: lead.phone ?? "",
       email: lead.email ?? "",
     });
@@ -1437,7 +1443,7 @@ function LeadProfileCard() {
   const cancelContactEdit = () => {
     setEditingContact(false);
     setContactDraft({
-      name: lead.name ?? "",
+      name: isPlaceholderLeadName(lead.name) ? "" : (lead.name ?? ""),
       phone: lead.phone ?? "",
       email: lead.email ?? "",
     });
@@ -1446,7 +1452,7 @@ function LeadProfileCard() {
   const contactDirty =
     editingContact &&
     ((canEditLeadPhoneEmail &&
-      contactDraft.name.trim() !== (lead.name ?? "").trim()) ||
+      contactDraft.name.trim() !== (isPlaceholderLeadName(lead.name) ? "" : (lead.name ?? "").trim())) ||
       (canEditLeadPhoneEmail &&
         contactDraft.phone.trim() !== (lead.phone ?? "").trim()) ||
       (canEditLeadEmail &&
@@ -1456,7 +1462,7 @@ function LeadProfileCard() {
     if (!contactDirty) return;
     return registerLeadDetailPendingFlush(async () => {
       const before = {
-        name: lead.name ?? "",
+        name: isPlaceholderLeadName(lead.name) ? "" : (lead.name ?? ""),
         phone: lead.phone ?? "",
         email: lead.email ?? "",
       };
@@ -1512,7 +1518,9 @@ function LeadProfileCard() {
     }
   };
 
-  const leadDisplayName = lead.name?.trim() || "—";
+  const leadDisplayName = isPlaceholderLeadName(lead.name)
+    ? lead.leadId?.trim() || lead.externalReferenceId?.trim() || ""
+    : lead.name.trim();
   const leadDisplayId = resolveLeadDisplayIdentifier(
     {
       externalReferenceId: lead.externalReferenceId,
@@ -1551,7 +1559,7 @@ function LeadProfileCard() {
             <>
               <p
                 className="truncate text-[20px] font-extrabold leading-tight text-[#111827]"
-                title={leadDisplayName !== "—" ? leadDisplayName : undefined}
+                title={leadDisplayName || undefined}
               >
                 {leadDisplayName}
               </p>
@@ -1784,7 +1792,7 @@ function ExperiencePhaseContent({ disabled = false }: { disabled?: boolean }) {
   const canInteract = !disabled;
   const canSeeQuoteOpenCount = canViewCustomerQuoteOpenCount(viewerRoleKey);
   const canSeeQuoteVersionsSent = canViewCustomerQuoteVersionsSent(viewerRoleKey);
-  const customerDisplayName = lead.name?.trim() || "customer";
+  const customerDisplayName = isPlaceholderLeadName(lead.name) ? "customer" : lead.name.trim();
   const quoteLinkValue = toCustomerQuoteLink(lead.quoteLink?.trim() || "");
   const quoteSentCount =
     lead.quoteSentCount ?? lead.quoteSentInfo?.quoteSentCount ?? 0;

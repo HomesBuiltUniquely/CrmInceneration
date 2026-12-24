@@ -47,7 +47,7 @@ import {
 } from "@/lib/configuration-scope-client";
 import { seedPropertyNameFromLead } from "@/lib/lead-discovery-field-sync";
 import { syncCrmLeadToDesignModule } from "@/lib/design-module-phase-sync";
-import { detailJsonToLead, mergeLeadIntoDetail, pickConfigurationFromDetail } from "@/lib/lead-detail-mapper";
+import { detailJsonToLead, mergeLeadIntoDetail, pickPersistedConfigurationFromDetail } from "@/lib/lead-detail-mapper";
 import { applyConfigurationToDetailPayload, canonicalBhkConfiguration } from "@/lib/lead-field-persistence";
 import { bookingTypeDisplay, resolveLeadDisplayIdentifier } from "@/lib/lead-detail-v2-display";
 import { resolveBudgetLuxuryFocus } from "@/lib/lead-budget-display";
@@ -520,7 +520,7 @@ export default function NewConfigurationScopePage({
 
       const configurationSaved = (detail: Record<string, unknown>): boolean => {
         if (!nextConfiguration) return true;
-        const saved = pickConfigurationFromDetail(detail, validLeadType).trim();
+        const saved = pickPersistedConfigurationFromDetail(detail, validLeadType).trim();
         return (
           canonicalBhkConfiguration(saved).toLowerCase() ===
           canonicalBhkConfiguration(nextConfiguration).toLowerCase()
@@ -655,7 +655,7 @@ export default function NewConfigurationScopePage({
         const message = err.message || "Unable to save requirement scope.";
         if (err.status === 409 && !isRetry) {
           try {
-            const fresh = await getConfigurationScopeRequirements(validLeadType, leadId);
+            const fresh = await getConfigurationScopeRequirements(validLeadType, leadId, { fresh: true });
             const merged: ConfigurationScopeRequirements = {
               ...fresh,
               selectedRooms: toSave.selectedRooms,

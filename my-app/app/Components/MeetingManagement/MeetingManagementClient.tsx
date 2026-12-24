@@ -14,6 +14,7 @@ import {
   enrichMeetingBoardQuotes,
   loadMeetingBoard,
   meetingBoardQueryFromSearchParams,
+  resolveMeetingRecordByAppointmentId,
   type MeetingBoardQuery,
   type MeetingBoardSummary,
 } from "@/lib/meeting-management-api";
@@ -67,6 +68,7 @@ function boardQueryKey(query: MeetingBoardQuery): string {
     progress: query.progress ?? [],
     meetingKinds: query.meetingKinds ?? [],
     search: query.search ?? "",
+    appointmentId: query.appointmentId ?? "",
   });
 }
 
@@ -266,6 +268,82 @@ function MeetingManagementClientInner() {
     // boardKey tracks server-relevant filters (dates / people / progress).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, role, boardKey]);
+
+  const deepLinkAppointmentId = (searchParams.get("appointmentId") ?? "").trim();
+  const deepLinkHandledRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!ready || !canAccessMeetingManagement(role)) return;
+    if (!deepLinkAppointmentId) return;
+    if ((searchParams.get("q") ?? "").trim()) {
+      const sp = new URLSearchParams(searchParams.toString());
+      sp.delete("q");
+      const qs = sp.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    }
+  }, [ready, role, deepLinkAppointmentId, pathname, router, searchParams]);
+
+  useEffect(() => {
+    if (!ready || !canAccessMeetingManagement(role) || loading) return;
+    if (!deepLinkAppointmentId) return;
+    if (deepLinkHandledRef.current === deepLinkAppointmentId) return;
+
+    const idNum = Number(deepLinkAppointmentId);
+    const findInPool = (pool: MeetingRecord[]) =>
+      pool.find((row) => {
+        const aid = row.appointmentId ?? row.id;
+        if (aid == null) return false;
+        if (String(aid) === deepLinkAppointmentId) return true;
+        return Number.isFinite(idNum) && Number(aid) === idNum;
+      });
+
+    const pool = [...meetings, ...quoteSentMeetings];
+    const match = findInPool(pool);
+
+    const openDetail = (row: MeetingRecord) => {
+      deepLinkHandledRef.current = deepLinkAppointmentId;
+      setViewDir(-1);
+      setBoard("table");
+      setDetail(row);
+    };
+
+    if (match) {
+      openDetail(match);
+      return;
+    }
+
+    if (!Number.isFinite(idNum) || idNum <= 0) {
+      deepLinkHandledRef.current = deepLinkAppointmentId;
+      return;
+    }
+
+    let cancelled = false;
+    void resolveMeetingRecordByAppointmentId(idNum).then((row) => {
+      if (cancelled) return;
+      if (row) {
+        openDetail(row);
+        return;
+      }
+      deepLinkHandledRef.current = deepLinkAppointmentId;
+      setToast({
+        id: Date.now(),
+        message:
+          "Could not open that meeting. It may have been rescheduled or is outside your access.",
+        tone: "error",
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    ready,
+    role,
+    loading,
+    deepLinkAppointmentId,
+    meetings,
+    quoteSentMeetings,
+  ]);
 
   const beginReschedule = (row: MeetingRecord) => {
     setScheduleError("");

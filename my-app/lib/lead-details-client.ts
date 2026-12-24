@@ -1,4 +1,5 @@
 import type { CrmLeadType } from "@/lib/leads-filter";
+import { isPlaceholderLeadName } from "@/lib/lead-display";
 import { getCrmAuthHeaders } from "@/lib/crm-client-auth";
 import {
   backendFloorPlanPathToProxy,
@@ -118,6 +119,36 @@ function normalizeLeadUpdatePayload(
     normalizedBody.propertyDetails = normalizePropertyDetails(
       normalizedBody.propertyDetails,
     );
+    // Hub treats "" as an explicit clear. Incidental saves must omit the key.
+    if (!String(normalizedBody.propertyDetails ?? "").trim()) {
+      delete normalizedBody.propertyDetails;
+      delete normalizedBody.propertyNotes;
+      delete normalizedBody.property_detail;
+    }
+  }
+  for (const key of ["name", "customerName", "fullName"] as const) {
+    if (key in normalizedBody && isPlaceholderLeadName(normalizedBody[key])) {
+      delete normalizedBody[key];
+    }
+  }
+  // Blank discovery fields on incidental saves were clearing Hub columns.
+  for (const key of [
+    "bookingType",
+    "booking_type",
+    "configuration",
+    "interiorSetup",
+    "interior_setup",
+    "propertyType",
+    "property_type",
+    "possession",
+    "possessionDate",
+    "possession_date",
+  ] as const) {
+    if (!(key in normalizedBody)) continue;
+    const value = normalizedBody[key];
+    if (value == null || (typeof value === "string" && !value.trim())) {
+      delete normalizedBody[key];
+    }
   }
   const dynamicFields = normalizedBody.dynamicFields;
   if (
@@ -638,22 +669,39 @@ function isHtmlLikePayload(text: string): boolean {
 }
 
 /** `GET /api/new-crm/quotes/internal-link/by-lead/{leadId}` via CRM backend proxy. */
+const quoteLinkInflight = new Map<string, Promise<NewCrmQuoteResponse>>();
+
+function shareQuoteLinkRequest(
+  key: string,
+  load: () => Promise<NewCrmQuoteResponse>,
+): Promise<NewCrmQuoteResponse> {
+  const pending = quoteLinkInflight.get(key);
+  if (pending) return pending;
+  const request = load().finally(() => {
+    if (quoteLinkInflight.get(key) === request) quoteLinkInflight.delete(key);
+  });
+  quoteLinkInflight.set(key, request);
+  return request;
+}
+
 export async function getNewCrmQuoteInternalLinkByLead(
   leadId: string,
 ): Promise<NewCrmQuoteResponse> {
   const id = leadId.trim();
   if (!id) throw new Error("Lead ID is required to fetch quote.");
-  const res = await fetch(
-    `/api/new-crm/quotes/internal-link/by-lead/${encodeURIComponent(id)}`,
-    {
-      method: "GET",
-      credentials: "include",
-      headers: authHeaders(),
-      cache: "no-store",
-    },
-  );
-  const text = await res.text();
-  return parseNewCrmQuoteResponse(res, text);
+  return shareQuoteLinkRequest(`by-lead:${id}`, async () => {
+    const res = await fetch(
+      `/api/new-crm/quotes/internal-link/by-lead/${encodeURIComponent(id)}`,
+      {
+        method: "GET",
+        credentials: "include",
+        headers: authHeaders(),
+        cache: "no-store",
+      },
+    );
+    const text = await res.text();
+    return parseNewCrmQuoteResponse(res, text);
+  });
 }
 
 async function parseNewCrmQuoteResponse(res: Response, text: string): Promise<NewCrmQuoteResponse> {
@@ -697,17 +745,19 @@ export async function getNewCrmQuoteInternalLinkByExternal(
 ): Promise<NewCrmQuoteResponse> {
   const id = externalLeadId.trim();
   if (!id) throw new Error("External lead ID is required to fetch quote.");
-  const res = await fetch(
-    `/api/new-crm/quotes/internal-link/by-external/${encodeURIComponent(id)}`,
-    {
-      method: "GET",
-      credentials: "include",
-      headers: authHeaders(),
-      cache: "no-store",
-    },
-  );
-  const text = await res.text();
-  return parseNewCrmQuoteResponse(res, text);
+  return shareQuoteLinkRequest(`by-external:${id}`, async () => {
+    const res = await fetch(
+      `/api/new-crm/quotes/internal-link/by-external/${encodeURIComponent(id)}`,
+      {
+        method: "GET",
+        credentials: "include",
+        headers: authHeaders(),
+        cache: "no-store",
+      },
+    );
+    const text = await res.text();
+    return parseNewCrmQuoteResponse(res, text);
+  });
 }
 
 /** `GET /api/new-crm/quotes/by-lead/{leadId}` — all quote versions when upstream supports it. */
@@ -856,18 +906,18 @@ export async function resolveNewCrmQuoteInternalLink(args: {
   };
 
   for (const id of ids) {
-    try {
-      const res = await getNewCrmQuoteInternalLinkByLead(id);
-      if (quoteResponseHasLink(res)) return res;
-    } catch (e) {
-      rememberError(e);
+    const [byLead, byExternal] = await Promise.allSettled([
+      getNewCrmQuoteInternalLinkByLead(id),
+      getNewCrmQuoteInternalLinkByExternal(id),
+    ]);
+    if (byLead.status === "fulfilled" && quoteResponseHasLink(byLead.value)) {
+      return byLead.value;
     }
-    try {
-      const res = await getNewCrmQuoteInternalLinkByExternal(id);
-      if (quoteResponseHasLink(res)) return res;
-    } catch (e) {
-      rememberError(e);
+    if (byLead.status === "rejected") rememberError(byLead.reason);
+    if (byExternal.status === "fulfilled" && quoteResponseHasLink(byExternal.value)) {
+      return byExternal.value;
     }
+    if (byExternal.status === "rejected") rememberError(byExternal.reason);
   }
 
   if (bestError) throw bestError;
@@ -889,17 +939,15 @@ export async function fetchNewCrmQuotePayloads(
   for (const id of ids) {
     // `GET /api/new-crm/quotes/by-lead/{id}` is not deployed upstream yet (404).
     // Quotes load via internal-link + Prolance revisions below.
-    try {
-      const res = await getNewCrmQuoteInternalLinkByLead(id);
-      if (quoteResponseHasLink(res)) payloads.push(res);
-    } catch {
-      // Fall through to by-external.
+    const [byLead, byExternal] = await Promise.allSettled([
+      getNewCrmQuoteInternalLinkByLead(id),
+      getNewCrmQuoteInternalLinkByExternal(id),
+    ]);
+    if (byLead.status === "fulfilled" && quoteResponseHasLink(byLead.value)) {
+      payloads.push(byLead.value);
     }
-    try {
-      const res = await getNewCrmQuoteInternalLinkByExternal(id);
-      if (quoteResponseHasLink(res)) payloads.push(res);
-    } catch {
-      // No quote on this id.
+    if (byExternal.status === "fulfilled" && quoteResponseHasLink(byExternal.value)) {
+      payloads.push(byExternal.value);
     }
     if (payloads.length > 0) break;
   }

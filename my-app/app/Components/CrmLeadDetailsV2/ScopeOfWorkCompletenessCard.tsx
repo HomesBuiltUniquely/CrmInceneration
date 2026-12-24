@@ -137,7 +137,9 @@ export default function ScopeOfWorkCompletenessCard({ canInteract, onOpen }: Pro
       const requestId = ++requestRef.current;
       if (!background) setLoading(true);
       try {
-        const next = await getConfigurationScopeRequirements(validLeadType, leadId);
+        const next = await getConfigurationScopeRequirements(validLeadType, leadId, {
+          fresh: background,
+        });
         if (requestId !== requestRef.current) return;
         setRequirements(next);
       } catch {

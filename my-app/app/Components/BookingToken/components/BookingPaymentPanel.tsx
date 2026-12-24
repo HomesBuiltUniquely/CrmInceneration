@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { usePopupOriginZoom } from "@/lib/popup-origin-zoom";
 import type { DealRow } from "@/app/Components/BookingToken/types";
 import type { FinanceReviewStatus } from "@/app/Components/BookingToken/types";
 import {
@@ -206,6 +207,7 @@ function formatHistoryDate(iso: string): string {
 
 export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdated }: Props) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const { closeWithZoom } = usePopupOriginZoom(open && Boolean(deal), panelRef);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isDraggingRef = useRef(false);
   const dragOffsetRef = useRef({ x: 0, y: 0 });
@@ -574,8 +576,8 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
       URL.revokeObjectURL(proof.previewUrl);
     }
     setDraftProofs([]);
-    window.setTimeout(() => onClose(), 280);
-  }, [draftProofs, onClose]);
+    closeWithZoom(onClose, 280);
+  }, [closeWithZoom, draftProofs, onClose]);
 
   const clearFormAndClose = useCallback(() => {
     for (const proof of draftProofs) {
@@ -594,8 +596,8 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
     );
     setDiscardConfirmOpen(false);
     setPanelEntered(false);
-    window.setTimeout(() => onClose(), 280);
-  }, [canUsePaymentLinks, deal, draftProofs, onClose]);
+    closeWithZoom(onClose, 280);
+  }, [canUsePaymentLinks, closeWithZoom, deal, draftProofs, onClose]);
 
   const handleClose = useCallback(() => {
     // Lead popup sits above this panel; closing it must not also close the deal.
@@ -1157,7 +1159,8 @@ export default function BookingPaymentPanel({ open, mode, deal, onClose, onUpdat
 
   if (!open || !deal || !summary) return null;
 
-  const canEditDate = canEditDealBookingDate(editableDeal);
+  const canEditDate =
+    viewerRole !== "SALES_ADMIN" && canEditDealBookingDate(editableDeal);
   const canEditQuote = canEditDealQuote(editableDeal);
   const canCorrectAmount = canCorrectDealAmount(editableDeal);
   const canEditProof = canEditDealProof(editableDeal);

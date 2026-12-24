@@ -78,12 +78,12 @@
 .bt-btn {
   cursor: pointer;
   transition:
-    transform 0.2s cubic-bezier(0.4, 0, 0.2, 1),
-    box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1),
-    background-color 0.2s ease,
-    border-color 0.2s ease,
-    color 0.2s ease,
-    filter 0.2s ease;
+    transform 0.32s cubic-bezier(0.32, 0.72, 0, 1),
+    box-shadow 0.32s cubic-bezier(0.32, 0.72, 0, 1),
+    background-color 0.24s ease,
+    border-color 0.24s ease,
+    color 0.24s ease,
+    filter 0.24s ease;
 }
 
 .bt-btn:hover:not(:disabled) {
@@ -708,11 +708,11 @@
 @keyframes bt-edit-modal-in {
   from {
     opacity: 0;
-    transform: translate(-50%, -46%) scale(0.94);
+    transform: translateY(8px) scale(0.94);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
+    transform: none;
   }
 }
 
@@ -727,6 +727,11 @@
 
 .bt-edit-backdrop {
   animation: bt-edit-backdrop-in 0.2s ease-out;
+  transition: opacity 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.bt-edit-backdrop-leaving {
+  opacity: 0;
 }
 
 .bt-edit-modal {

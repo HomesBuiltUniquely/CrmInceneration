@@ -16,8 +16,14 @@ import {
   markCrmInboxRead,
   markCrmInboxReadAll,
 } from "@/lib/crm-inbox-client";
+import {
+  fetchCrmInboxWsTicket,
+  openCrmInboxWebSocket,
+} from "@/lib/crm-inbox-ws";
+import { readStoredCrmToken } from "@/lib/crm-client-auth";
 
 const POLL_MS = 20_000;
+const WS_TICKET_REFRESH_MS = 4 * 60_000;
 
 type CrmNotificationContextValue = {
   enabled: boolean;
@@ -52,6 +58,10 @@ export function CrmNotificationProvider({ children }: { children: ReactNode }) {
 
   const refreshInbox = useCallback(async () => {
     if (!enabled || refreshInFlight.current) return;
+    if (!readStoredCrmToken()) {
+      setNotifications([]);
+      return;
+    }
     refreshInFlight.current = true;
     try {
       const items = await fetchCrmInboxNotifications();
@@ -86,33 +96,41 @@ export function CrmNotificationProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!enabled) return;
 
-    let es: EventSource | null = null;
-    try {
-      es = new EventSource("/api/crm/inbox/stream");
-      es.onmessage = (ev) => {
-        try {
-          const data = JSON.parse(ev.data) as { type?: string; reason?: string };
-          if (data.type === "inbox_updated" && data.reason !== "read" && data.reason !== "read-all") {
-            void refreshInbox();
-          }
-          if (data.type === "inbox_updated" && !data.reason) {
-            void refreshInbox();
-          }
-        } catch {
-          void refreshInbox();
-        }
-      };
-    } catch {
-      /* EventSource unsupported */
-    }
+    let ws: WebSocket | null = null;
+    let ticketTimer: ReturnType<typeof setInterval> | null = null;
+    let cancelled = false;
+
+    const connectWs = async () => {
+      const ticket = await fetchCrmInboxWsTicket();
+      if (cancelled || !ticket) return;
+      try {
+        ws?.close();
+      } catch {
+        /* ignore */
+      }
+      ws = openCrmInboxWebSocket(ticket, () => {
+        void refreshInbox();
+      });
+    };
+
+    void connectWs();
+    ticketTimer = setInterval(() => {
+      if (document.visibilityState === "visible") void connectWs();
+    }, WS_TICKET_REFRESH_MS);
 
     const poll = setInterval(() => {
       if (document.visibilityState === "visible") void refreshInbox();
     }, POLL_MS);
 
     return () => {
+      cancelled = true;
       clearInterval(poll);
-      es?.close();
+      if (ticketTimer) clearInterval(ticketTimer);
+      try {
+        ws?.close();
+      } catch {
+        /* ignore */
+      }
     };
   }, [enabled, refreshInbox]);
 

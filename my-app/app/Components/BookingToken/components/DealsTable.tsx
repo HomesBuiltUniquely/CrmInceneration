@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { BookingTokenTab, DealRow, FinanceReviewStatus } from "../types";
 import {
   financeReviewBadgeClass,
@@ -43,6 +43,7 @@ import {
   fetchDashboardDealRows,
   fetchDashboardDealsPage,
   filterDealRowsForTab,
+  resolveDealRowByRecordId,
 } from "@/lib/booking-token-deals-fetch";
 import type { BookingDateFilterState } from "@/lib/booking-token-date-filter";
 import type { BookingDealFilterState } from "@/lib/booking-token-deal-filters";
@@ -52,26 +53,6 @@ import {
   resolveBookingTokenProjectAmount,
 } from "@/lib/booking-token-project-amount";
 import { formatBookingDateDisplay } from "@/lib/booking-token-display-format";
-import {
-  canCorrectDealAmount,
-  canEditDealBookingDate,
-  canEditDealQuote,
-} from "@/lib/booking-token-edit-permissions";
-import { notifyBookingTokenDealEdited } from "@/lib/booking-token-edit-api";
-import { EditableCell } from "./EditPencilButton";
-import EditBookingDateModal from "./EditBookingDateModal";
-import ChangeDealQuoteModal from "./ChangeDealQuoteModal";
-import CorrectPaymentAmountModal from "./CorrectPaymentAmountModal";
-
-/** Lock chip only for roles that would otherwise see a pencil (Super Admin / Sales Admin). */
-function editLockHint(row: DealRow, viewerCanEditMoney: boolean): string | null {
-  if (!viewerCanEditMoney || row.listingType !== "token") return null;
-  if (row.easebuzzLocked) {
-    return "Easebuzz online payment received — quote, amount and proof are locked.";
-  }
-  return null;
-}
-
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 40, 50] as const;
 type DealsPageSize = (typeof PAGE_SIZE_OPTIONS)[number];
 
@@ -237,7 +218,6 @@ function renderDealCell(
     highlighted: boolean;
     nowMs: number;
     isSuperAdmin: boolean;
-    viewerCanEditMoney: boolean;
     approveSubmitting: boolean;
     rowIndex: number;
     onView: (row: DealRow) => void;
@@ -249,9 +229,6 @@ function renderDealCell(
     onRejectCancellation: (row: DealRow) => void;
     onRestore: (row: DealRow) => void;
     onResubmit: (row: DealRow) => void;
-    onEditBookingDate: (row: DealRow) => void;
-    onEditQuote: (row: DealRow) => void;
-    onCorrectAmount: (row: DealRow) => void;
     onResendDesign: (row: DealRow) => void;
     designSyncBusyId: string | null;
     designSyncFailedId: string | null;
@@ -300,14 +277,9 @@ function renderDealCell(
       );
     case "bookingDate":
       return (
-        <EditableCell
-          editLabel="Change booking date"
-          onEdit={canEditDealBookingDate(row) ? () => opts.onEditBookingDate(row) : undefined}
-        >
-          <span className="text-xs tabular-nums text-[var(--bt-text)]">
-            {formatBookingDateDisplay(row.bookingDate)}
-          </span>
-        </EditableCell>
+        <span className="text-xs tabular-nums text-[var(--bt-text)]">
+          {formatBookingDateDisplay(row.bookingDate)}
+        </span>
       );
     case "dealValue": {
       // Full project amount (tokenAmount / bookingAmount) — never tenPercentAmount.
@@ -318,28 +290,13 @@ function renderDealCell(
         dealValue: row.dealValueAmount,
       });
       return (
-        <EditableCell
-          align="end"
-          editLabel="Change quote"
-          onEdit={canEditDealQuote(row) ? () => opts.onEditQuote(row) : undefined}
-          locked={editLockHint(row, opts.viewerCanEditMoney)}
-        >
-          <span className="font-semibold">
-            {formatQuoteAmount(projectAmount) || row.dealValue}
-          </span>
-        </EditableCell>
+        <span className="font-semibold">
+          {formatQuoteAmount(projectAmount) || row.dealValue}
+        </span>
       );
     }
     case "received":
-      return (
-        <EditableCell
-          align="end"
-          editLabel="Correct payment amount"
-          onEdit={canCorrectDealAmount(row) ? () => opts.onCorrectAmount(row) : undefined}
-        >
-          {row.preBooking}
-        </EditableCell>
-      );
+      return <span>{row.preBooking}</span>;
     case "tenPercent":
       return <span className="text-[var(--bt-muted)]">{row.tenPercentTarget}</span>;
     case "remaining":
@@ -738,9 +695,13 @@ export default function DealsTable({
   onDealsChanged,
   onConvertedToBooking,
 }: Props) {
+  const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const highlightId = searchParams.get("highlight") ?? "";
   const fromBookingDone = searchParams.get("from") === "booking-done";
+  const openPanelFromUrl = searchParams.get("openPanel") === "1";
+  const leadSearchFromUrl = (searchParams.get("q") ?? "").trim();
 
   const [rows, setRows] = useState<DealRow[]>([]);
   const [page, setPage] = useState(0);
@@ -776,9 +737,6 @@ export default function DealsTable({
     normalizeDealsPageSize(BOOKING_TOKEN_DEALS_PAGE_SIZE),
   );
   const [convertNotice, setConvertNotice] = useState("");
-  const [editDateTarget, setEditDateTarget] = useState<DealRow | null>(null);
-  const [editQuoteTarget, setEditQuoteTarget] = useState<DealRow | null>(null);
-  const [editAmountTarget, setEditAmountTarget] = useState<DealRow | null>(null);
   const [designSyncBusyId, setDesignSyncBusyId] = useState<string | null>(null);
   const [designSyncFailedId, setDesignSyncFailedId] = useState<string | null>(null);
   const [designSyncError, setDesignSyncError] = useState("");
@@ -793,7 +751,6 @@ export default function DealsTable({
   }, []);
 
   const isSuperAdmin = isSuperAdminRole(viewerRole);
-  const viewerCanEditMoney = isSuperAdmin || viewerRole === "SALES_ADMIN";
 
   const displayRows = useMemo(
     () => applyCancellationWindow(filterDealRowsForTab(rows, tab), nowMs),
@@ -829,6 +786,53 @@ export default function DealsTable({
     setSelectedDeal(null);
   }, []);
 
+  const deepLinkPanelOpenedRef = useRef(false);
+
+  useEffect(() => {
+    if (!highlightId || !openPanelFromUrl) return;
+    if (!(searchParams.get("q") ?? "").trim()) return;
+    const sp = new URLSearchParams(searchParams.toString());
+    sp.delete("q");
+    const qs = sp.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }, [highlightId, openPanelFromUrl, pathname, router, searchParams]);
+
+  useEffect(() => {
+    if (leadSearchFromUrl && !highlightId && tabSearchInput !== leadSearchFromUrl) {
+      setTabSearchInput(leadSearchFromUrl);
+    }
+  }, [leadSearchFromUrl, highlightId, tabSearchInput]);
+
+  useEffect(() => {
+    if (loading || !openPanelFromUrl || !highlightId || deepLinkPanelOpenedRef.current) return;
+
+    const row = displayRows.find((r) => r.id === highlightId);
+    if (row) {
+      deepLinkPanelOpenedRef.current = true;
+      openPanel(row, "view");
+      return;
+    }
+
+    let cancelled = false;
+    void resolveDealRowByRecordId(highlightId).then((fetched) => {
+      if (cancelled || !fetched) {
+        if (!cancelled) {
+          deepLinkPanelOpenedRef.current = true;
+          setLoadError(
+            "Could not open that booking deal. It may be outside your access or was removed.",
+          );
+        }
+        return;
+      }
+      deepLinkPanelOpenedRef.current = true;
+      openPanel(fetched, "view");
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, openPanelFromUrl, highlightId, displayRows, openPanel]);
+
   const loadDeals = useCallback(async () => {
     setLoading(true);
     setLoadError("");
@@ -857,22 +861,6 @@ export default function DealsTable({
       setLoading(false);
     }
   }, [tab, dateFilter, dealFilters, tabSearch, page, pageSize]);
-
-  const handleDealEdited = useCallback(
-    (row: DealRow) => {
-      setEditDateTarget(null);
-      setEditQuoteTarget(null);
-      setEditAmountTarget(null);
-      void loadDeals();
-      onDealsChanged?.();
-      notifyBookingTokenDealEdited({
-        recordId: row.id,
-        leadType: row.leadType,
-        leadId: String(row.leadId),
-      });
-    },
-    [loadDeals, onDealsChanged],
-  );
 
   useEffect(() => {
     setPage(0);
@@ -1143,24 +1131,6 @@ export default function DealsTable({
           onDealsChanged?.();
         }}
       />
-      <EditBookingDateModal
-        open={editDateTarget != null}
-        deal={editDateTarget}
-        onClose={() => setEditDateTarget(null)}
-        onSaved={handleDealEdited}
-      />
-      <ChangeDealQuoteModal
-        open={editQuoteTarget != null}
-        deal={editQuoteTarget}
-        onClose={() => setEditQuoteTarget(null)}
-        onSaved={handleDealEdited}
-      />
-      <CorrectPaymentAmountModal
-        open={editAmountTarget != null}
-        deal={editAmountTarget}
-        onClose={() => setEditAmountTarget(null)}
-        onSaved={handleDealEdited}
-      />
       <CancelDealConfirmModal
         open={cancelTarget != null}
         deal={cancelTarget}
@@ -1311,7 +1281,6 @@ export default function DealsTable({
                   highlighted: Boolean(highlighted),
                   nowMs,
                   isSuperAdmin,
-                  viewerCanEditMoney,
                   approveSubmitting,
                   rowIndex: page * pageSize + index + 1,
                   onView: (dealRow: DealRow) => openPanel(dealRow, "view"),
@@ -1323,9 +1292,6 @@ export default function DealsTable({
                   onRejectCancellation: setRejectTarget,
                   onRestore: (dealRow: DealRow) => void handleRestoreDeal(dealRow),
                   onResubmit: (dealRow: DealRow) => void handleResubmitDeal(dealRow),
-                  onEditBookingDate: setEditDateTarget,
-                  onEditQuote: setEditQuoteTarget,
-                  onCorrectAmount: setEditAmountTarget,
                   onResendDesign: (dealRow: DealRow) => void handleResendDesign(dealRow),
                   designSyncBusyId,
                   designSyncFailedId,

@@ -75,6 +75,7 @@ export async function proxyCrmInboxGet(
 export async function proxyCrmInboxPost(
   req: NextRequest,
   path: string,
+  bodyOverride?: string,
 ): Promise<NextResponse> {
   const viewer = await resolveCrmAuthViewer(req);
   if (!viewer) {
@@ -92,7 +93,9 @@ export async function proxyCrmInboxPost(
         ),
         "Content-Type": "application/json",
       },
-      body: req.method === "POST" ? await req.text().catch(() => "") : undefined,
+      body:
+        bodyOverride ??
+        (req.method === "POST" ? await req.text().catch(() => "") : undefined),
       cache: "no-store",
     });
   } catch (err) {

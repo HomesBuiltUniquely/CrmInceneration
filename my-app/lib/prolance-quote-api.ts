@@ -684,11 +684,26 @@ export function extractProlanceQuoteTotalAmount(data: unknown): number | null {
   return sumOptionRowTotals(optionDetails);
 }
 
+const prolanceRevisionsInflight = new Map<string, Promise<ProlanceQuoteRevision[]>>();
+const prolanceShareInflight = new Map<string, Promise<Record<string, unknown>>>();
+
 export async function fetchProlanceQuoteRevisions(
   quoteId: string | number,
 ): Promise<ProlanceQuoteRevision[]> {
   const id = String(quoteId).trim();
   if (!id) return [];
+  const pending = prolanceRevisionsInflight.get(id);
+  if (pending) return pending;
+  const request = loadProlanceQuoteRevisions(id).finally(() => {
+    if (prolanceRevisionsInflight.get(id) === request) prolanceRevisionsInflight.delete(id);
+  });
+  prolanceRevisionsInflight.set(id, request);
+  return request;
+}
+
+async function loadProlanceQuoteRevisions(
+  id: string,
+): Promise<ProlanceQuoteRevision[]> {
   const res = await fetch(
     `/api/prolance/quotes/revisions/${encodeURIComponent(id)}`,
     { cache: "no-store" },
@@ -737,6 +752,18 @@ export async function fetchProlanceQuoteShare(
 ): Promise<Record<string, unknown>> {
   const id = String(quoteId).trim();
   if (!id) return {};
+  const pending = prolanceShareInflight.get(id);
+  if (pending) return pending;
+  const request = loadProlanceQuoteShare(id).finally(() => {
+    if (prolanceShareInflight.get(id) === request) prolanceShareInflight.delete(id);
+  });
+  prolanceShareInflight.set(id, request);
+  return request;
+}
+
+async function loadProlanceQuoteShare(
+  id: string,
+): Promise<Record<string, unknown>> {
   const res = await fetch(
     `/api/prolance/quotes/share/${encodeURIComponent(id)}`,
     { cache: "no-store" },

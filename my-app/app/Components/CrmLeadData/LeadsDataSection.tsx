@@ -1631,6 +1631,13 @@ export default function LeadsDataSection({
     uniquePrimary: number;
     totalRows: number;
   } | null>(null);
+  /**
+   * Admin sales journey: Lead + Opportunity from the same heatmap pass as the cards.
+   * `undefined` = journey view not active, `null` = still loading.
+   */
+  const [adminJourneyTotal, setAdminJourneyTotal] = useState<number | null | undefined>(
+    undefined,
+  );
   const [superAdminSearchPoolTotals, setSuperAdminSearchPoolTotals] = useState<{
     sales: number;
     presales: number;
@@ -3603,6 +3610,21 @@ export default function LeadsDataSection({
     if (roleKey !== "SUPER_ADMIN" && roleKey !== "SALES_ADMIN") {
       setAdminPoolDisplayTotals(null);
     }
+    const journeyOwnsTotal =
+      (roleKey === "SUPER_ADMIN" || roleKey === "SALES_ADMIN") &&
+      leadsWorkspace === "sales" &&
+      leadViewKey !== "my" &&
+      leadViewKey !== "team" &&
+      (leadType.trim().toLowerCase() || "all") === "all" &&
+      !milestoneStage.trim() &&
+      !milestoneStageCategory.trim() &&
+      !milestoneSubStage.trim() &&
+      !(roleKey === "SUPER_ADMIN" && debouncedSearch.trim());
+    setAdminJourneyTotal(journeyOwnsTotal ? null : undefined);
+    const publishJourneyTotal = (summary: { lead: number; opportunity: number }) => {
+      if (!journeyOwnsTotal) return;
+      setAdminJourneyTotal(Number(summary.lead || 0) + Number(summary.opportunity || 0));
+    };
 
     let cancelled = false;
     void (async () => {
@@ -3729,6 +3751,7 @@ export default function LeadsDataSection({
             ...countsWithInsights,
             verified: verifiedCount,
           });
+          publishJourneyTotal(summaryTotals);
           const summaryKey = `${summaryTotals.lead}:${summaryTotals.opportunity}:${journeyRows.length}`;
           if (lastHeatmapSummaryKeyRef.current !== summaryKey) {
             lastHeatmapSummaryKeyRef.current = summaryKey;
@@ -3910,6 +3933,7 @@ export default function LeadsDataSection({
               };
         const superAdminCrossPoolSearch =
           roleKey === "SUPER_ADMIN" && debouncedSearch.trim().length > 0;
+        publishJourneyTotal(summaryTotals);
         if (!superAdminCrossPoolSearch) {
           const summaryKey = `${poolTotal}:${summaryTotals.lead}:${summaryTotals.opportunity}`;
           if (lastHeatmapSummaryKeyRef.current !== summaryKey) {
@@ -3962,6 +3986,7 @@ export default function LeadsDataSection({
         });
       } catch {
         if (!cancelled) {
+          setAdminJourneyTotal(undefined);
           setLeadTypeCounts({});
           setLeadTypeCountsPrimary(null);
           setLeadTypeCountsAllRows(null);
@@ -4000,6 +4025,7 @@ export default function LeadsDataSection({
     salesAdminFilter,
     assignee,
     leadsWorkspace,
+    leadViewKey,
   ]);
 
   useEffect(() => {
@@ -5911,6 +5937,7 @@ export default function LeadsDataSection({
         rangeEnd={end}
         totalCount={total}
         loading={loading}
+        totalLeadsPending={adminJourneyTotal === null && !adminMilestoneTableActive}
         leadTypeCounts={leadTypeCounts}
         leadTypeCountsPrimary={leadTypeCountsPrimary ?? undefined}
         leadTypeCountsAllRows={
@@ -5929,6 +5956,10 @@ export default function LeadsDataSection({
             if (adminMilestoneTableActive) {
               const n = (adminMilestoneInventory ?? []).length;
               return { uniquePrimary: n, totalRows: n };
+            }
+            // Total Leads = Lead + Opportunity cards (same journey pass).
+            if (typeof adminJourneyTotal === "number") {
+              return { uniquePrimary: adminJourneyTotal, totalRows: adminJourneyTotal };
             }
             return adminPoolDisplayTotals ?? undefined;
           })()

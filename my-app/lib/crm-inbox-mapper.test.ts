@@ -18,6 +18,8 @@ describe("crm-inbox-mapper", () => {
     assert.equal(item.read, false);
     assert.equal(item.leadIdentifier, "HUB-0001");
     assert.match(item.title, /New lead/);
+    assert.equal(item.inbox?.notificationType, "LEAD");
+    assert.equal(item.inbox?.payload?.assigned_to, "Alex");
   });
 
   it("marks read when read_at is set", () => {

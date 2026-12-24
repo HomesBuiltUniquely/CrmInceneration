@@ -35,6 +35,7 @@ import {
   formatPaymentKind,
   paymentHistoryMetaLine,
 } from "@/lib/booking-payment-display";
+import { usePopupOriginZoom } from "@/lib/popup-origin-zoom";
 
 type Props = {
   open: boolean;
@@ -283,10 +284,13 @@ export default function ConvertToBookingModal({
     setPanelPosition(next);
   }, [open]);
 
+  const { closeWithZoom } = usePopupOriginZoom(open && Boolean(deal), panelRef);
+
   const handleClose = useCallback(() => {
     if (submitting || celebrating) return;
-    onClose();
-  }, [celebrating, onClose, submitting]);
+    setPanelEntered(false);
+    closeWithZoom(onClose, 280);
+  }, [celebrating, closeWithZoom, onClose, submitting]);
 
   useEffect(() => {
     if (!open) return;
@@ -412,7 +416,7 @@ export default function ConvertToBookingModal({
 
       <div
         ref={panelRef}
-        className={`fixed z-[125] flex max-h-[min(92vh,880px)] w-[min(960px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl border border-[#e0e5ec] bg-white shadow-2xl transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        className={`fixed z-[125] flex max-h-[min(92vh,880px)] w-[min(960px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl border border-[#e0e5ec] bg-white shadow-2xl transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
           panelEntered ? "scale-100 opacity-100" : "scale-[0.86] opacity-0"
         }`}
         style={{ left: panelPosition.x, top: panelPosition.y }}

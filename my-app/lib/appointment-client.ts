@@ -345,7 +345,18 @@ export async function fetchActiveDesigners(): Promise<string[]> {
 }
 
 /** Raw list from GET /v1/Appointment (designer’s appointments). */
+let myAppointmentsInflight: Promise<unknown[]> | null = null;
+
 export async function fetchMyAppointments(): Promise<unknown[]> {
+  if (myAppointmentsInflight) return myAppointmentsInflight;
+  const request = loadMyAppointments().finally(() => {
+    if (myAppointmentsInflight === request) myAppointmentsInflight = null;
+  });
+  myAppointmentsInflight = request;
+  return request;
+}
+
+async function loadMyAppointments(): Promise<unknown[]> {
   const res = await fetch("/api/crm/appointment", {
     cache: "no-store",
     credentials: "include",
@@ -765,10 +776,23 @@ export function formatAppointmentCancelLabel(row: AppointmentRow): string {
 }
 
 /** Existing API: GET /v1/Appointment/designer/{designerName} */
+const designerAppointmentsInflight = new Map<string, Promise<AppointmentRow[]>>();
+
 export async function fetchAppointmentsByDesigner(designerName: string): Promise<AppointmentRow[]> {
   const name = designerName.trim();
   if (!name) return [];
+  const pending = designerAppointmentsInflight.get(name);
+  if (pending) return pending;
+  const request = loadAppointmentsByDesigner(name).finally(() => {
+    if (designerAppointmentsInflight.get(name) === request) {
+      designerAppointmentsInflight.delete(name);
+    }
+  });
+  designerAppointmentsInflight.set(name, request);
+  return request;
+}
 
+async function loadAppointmentsByDesigner(name: string): Promise<AppointmentRow[]> {
   const res = await fetch(`/api/crm/appointment/designer/${encodeURIComponent(name)}`, {
     cache: "no-store",
     credentials: "include",
