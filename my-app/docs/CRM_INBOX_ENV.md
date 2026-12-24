@@ -14,13 +14,27 @@ NEXT_PUBLIC_NOTIFY_WS_URL=ws://localhost:8080
 # NOTIFY_API_URL=http://localhost:8080
 ```
 
-Set on Project-ERP:
+Set on Project-ERP (`application-docker.properties` / `application-production.properties` or env):
 
 ```properties
+hub.notify.base-url=https://notify.hubinterior.com
 hub.notify.crm-enabled=true
 hub.notify.crm-legacy-enabled=false
 hub.notify.api-key=design-notification
 ```
+
+With `SPRING_PROFILES_ACTIVE=docker` or `production`, defaults in those profile files point at `https://notify.hubinterior.com` unless `HUB_NOTIFY_BASE_URL` overrides.
+
+## Vercel (CRM frontend)
+
+| Variable | Production value |
+|----------|------------------|
+| `BASE_URL` | `https://hows.hubinterior.com` |
+| `NEXT_PUBLIC_CRM_INBOX_V2` | `1` |
+| `CRM_INBOX_V2` | `1` |
+| `NEXT_PUBLIC_NOTIFY_WS_URL` | `wss://notify.hubinterior.com` |
+
+Redeploy after changing env vars. Without `NEXT_PUBLIC_CRM_INBOX_V2=1`, the top bar keeps the **legacy** six-proxy bell (`localStorage` read state).
 
 `hub.notify.api-key` **must match** NotifyProject `NOTIFY_API_KEY` (`conf/config.env`). If they differ, legacy `meeting_details` can still get rows but **`crm_user_notifications` stays empty** (inbox POST returns 401).
 
