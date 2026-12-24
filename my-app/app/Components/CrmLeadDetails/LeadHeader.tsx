@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LeadSourceTag, MonoTag } from "./ui";
 import type { Lead } from "@/lib/data";
+import { isPlaceholderLeadName } from "@/lib/lead-display";
 import { formatCrmDateTime, parseCrmDateTime } from "@/lib/date-time-format";
 import {
   formatReinquirySourcesLabel,
@@ -146,14 +147,16 @@ export default function LeadHeader({
 
       {/* Avatar */}
       <div className="flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-full border border-[var(--crm-border)] bg-[var(--crm-surface-subtle)] text-2xl font-bold text-[var(--crm-accent)]">
-        {lead.name.charAt(0)}
+        {(isPlaceholderLeadName(lead.name) ? lead.leadId || "?" : lead.name.trim()).charAt(0)}
       </div>
 
       {/* Meta */}
       <div className="flex-1 min-w-0">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-[22px] font-bold tracking-[-0.4px] text-[var(--crm-text-primary)]">
-            {lead.name}
+            {isPlaceholderLeadName(lead.name)
+              ? lead.leadId?.trim() || lead.externalReferenceId?.trim() || ""
+              : lead.name.trim()}
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">

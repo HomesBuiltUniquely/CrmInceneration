@@ -234,6 +234,15 @@ export function createDefaultRequirements(): ConfigurationScopeRequirements {
   };
 }
 
+function readRequirementsVersion(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
 function readNullableString(
   data: Record<string, unknown>,
   camel: string,
@@ -670,7 +679,7 @@ function normalizeRequirements(
     ),
     salesRiskNotes: readNullableString(data, "salesRiskNotes", "sales_risk_notes"),
     designHandoffNotes: readNullableString(data, "designHandoffNotes", "design_handoff_notes"),
-    version: typeof data.version === "number" ? data.version : 0,
+    version: readRequirementsVersion(data.version),
     updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
     updatedBy: typeof data.updatedBy === "string" ? data.updatedBy : null,
   };
@@ -727,7 +736,34 @@ export function hydrateFamilyContactRelationship(
   return { ...requirements, familyContactRelationship: fromPrefs };
 }
 
-export async function getConfigurationScopeRequirements(
+const REQUIREMENTS_CACHE_MS = 5000;
+const requirementsCache = new Map<string, { at: number; value: ConfigurationScopeRequirements }>();
+const requirementsInflight = new Map<string, Promise<ConfigurationScopeRequirements>>();
+const requirementsGeneration = new Map<string, number>();
+
+function requirementsCacheKey(leadType: CrmLeadType, id: string): string {
+  return `${leadType}:${id.trim()}`;
+}
+
+function rememberRequirements(
+  leadType: CrmLeadType,
+  id: string,
+  value: ConfigurationScopeRequirements,
+): void {
+  requirementsCache.set(requirementsCacheKey(leadType, id), { at: Date.now(), value });
+}
+
+export function invalidateConfigurationScopeRequirementsCache(
+  leadType: CrmLeadType,
+  id: string,
+): void {
+  const key = requirementsCacheKey(leadType, id);
+  requirementsCache.delete(key);
+  requirementsInflight.delete(key);
+  requirementsGeneration.set(key, (requirementsGeneration.get(key) ?? 0) + 1);
+}
+
+async function fetchConfigurationScopeRequirements(
   leadType: CrmLeadType,
   id: string,
 ): Promise<ConfigurationScopeRequirements> {
@@ -764,11 +800,44 @@ export async function getConfigurationScopeRequirements(
   );
 }
 
+export async function getConfigurationScopeRequirements(
+  leadType: CrmLeadType,
+  id: string,
+  options?: { fresh?: boolean },
+): Promise<ConfigurationScopeRequirements> {
+  const key = requirementsCacheKey(leadType, id);
+  if (!options?.fresh) {
+    const cached = requirementsCache.get(key);
+    if (cached && Date.now() - cached.at < REQUIREMENTS_CACHE_MS) {
+      return cached.value;
+    }
+    const pending = requirementsInflight.get(key);
+    if (pending) return pending;
+  }
+
+  const generation = requirementsGeneration.get(key) ?? 0;
+  const request = fetchConfigurationScopeRequirements(leadType, id)
+    .then((value) => {
+      if ((requirementsGeneration.get(key) ?? 0) === generation) {
+        rememberRequirements(leadType, id, value);
+      }
+      return value;
+    })
+    .finally(() => {
+      if (requirementsInflight.get(key) === request) {
+        requirementsInflight.delete(key);
+      }
+    });
+  if (!options?.fresh) requirementsInflight.set(key, request);
+  return request;
+}
+
 export async function putConfigurationScopeRequirements(
   leadType: CrmLeadType,
   id: string,
   body: PutConfigurationScopeRequirementsBody,
 ): Promise<ConfigurationScopeRequirements> {
+  invalidateConfigurationScopeRequirementsCache(leadType, id);
   const res = await fetch(requirementsPath(leadType, id), {
     method: "PUT",
     credentials: "include",
@@ -805,7 +874,7 @@ export async function putConfigurationScopeRequirements(
   );
   // Prefer values we just sent — Hub sometimes omits miscAddOns / falseCeilingRequired /
   // propertyName (and related §1 fields).
-  return withCoherentPropertyNameFields({
+  let saved = withCoherentPropertyNameFields({
     ...mergeSentRoomFlags(normalized, body.selectedRooms),
     miscAddOns: normalizeMiscAddOns(body.miscAddOns),
     propertyName: preferSentNullable(body.propertyName, normalized.propertyName),
@@ -819,6 +888,23 @@ export async function putConfigurationScopeRequirements(
       normalized.expectedTimeline,
     ),
   });
+  // Hub PUT currently echoes the version that was sent. The next save then 409s
+  // unless we reload the incremented version from GET.
+  if (saved.version <= body.version) {
+    try {
+      const fresh = await fetchConfigurationScopeRequirements(leadType, id);
+      saved = {
+        ...saved,
+        version: Math.max(fresh.version, body.version + 1),
+        updatedAt: fresh.updatedAt ?? saved.updatedAt,
+        updatedBy: fresh.updatedBy ?? saved.updatedBy,
+      };
+    } catch {
+      saved = { ...saved, version: body.version + 1 };
+    }
+  }
+  rememberRequirements(leadType, id, saved);
+  return saved;
 }
 
 export async function getConfigurationScopeReferences(

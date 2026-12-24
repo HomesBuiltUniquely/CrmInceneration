@@ -78,6 +78,11 @@ export function applyConfigurationToDetailPayload(
 ): void {
   const cfg = canonicalBhkConfiguration(configuration);
   clearConfigurationAliases(body);
+  // Blank means "not loaded / not set". Hub keeps the stored column when the key is omitted.
+  if (!cfg) {
+    delete body.configuration;
+    return;
+  }
   body.configuration = cfg;
 
   switch (configurationDbColumnForLeadType(leadType)) {
@@ -104,29 +109,65 @@ export function applyPropertyNotesToDetailPayload(
   notes: string,
 ): void {
   const value = notes.trim();
+  // Blank notes: omit the key so a save that did not touch notes cannot wipe Hub.
+  if (!value) {
+    delete body.propertyDetails;
+    delete body.propertyNotes;
+    delete body.property_detail;
+    return;
+  }
   body.propertyDetails = value;
   body.propertyNotes = value;
   body.property_detail = value;
 }
 
-/** Legacy read: extract notes from old JSON blobs in property_details. */
-export function readPropertyNotesFromRawPropertyDetails(raw: string): string {
+const PROPERTY_NOTE_JSON_KEYS = [
+  "propertyNotes",
+  "property_notes",
+  "property_detail",
+  "propertyDetails",
+  "property_details",
+  "notes",
+  "note",
+  "message",
+  "comments",
+  "comment",
+  "remarks",
+];
+
+function notesFromPropertyDetailsRecord(record: Record<string, unknown>): string {
+  for (const key of PROPERTY_NOTE_JSON_KEYS) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  for (const [key, value] of Object.entries(record)) {
+    if (!/note/i.test(key)) continue;
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+/**
+ * Read notes from `property_details`: plain text, a JSON object, a JSON string,
+ * or a double-encoded JSON string. Empty when a JSON blob has no notes field.
+ */
+export function readPropertyNotesFromRawPropertyDetails(raw: unknown): string {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return notesFromPropertyDetailsRecord(raw as Record<string, unknown>);
+  }
+  if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  if (!trimmed.startsWith("{")) return trimmed;
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("\"")) return trimmed;
   try {
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-    const fromJson =
-      typeof parsed.propertyNotes === "string"
-        ? parsed.propertyNotes
-        : typeof parsed.property_detail === "string"
-          ? parsed.property_detail
-          : typeof parsed.notes === "string"
-            ? parsed.notes
-            : "";
-    return fromJson.trim();
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (typeof parsed === "string") return readPropertyNotesFromRawPropertyDetails(parsed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return notesFromPropertyDetailsRecord(parsed as Record<string, unknown>);
+    }
+    return "";
   } catch {
-    return trimmed;
+    return trimmed.startsWith("{") ? trimmed : "";
   }
 }
 
@@ -147,8 +188,14 @@ export function applyWalkinLeadFieldsToDetailPayload(
   }
   if (opts.propertyNotes !== undefined) {
     const notes = opts.propertyNotes.trim();
-    body.propertyDetails = notes;
-    body.propertyNotes = notes;
+    if (!notes) {
+      delete body.propertyDetails;
+      delete body.propertyNotes;
+      delete body.property_detail;
+    } else {
+      body.propertyDetails = notes;
+      body.propertyNotes = notes;
+    }
   }
   if (opts.propertyName !== undefined) {
     const name = opts.propertyName.trim();

@@ -8,6 +8,7 @@ import {
 import type { Lead } from "@/lib/data";
 import type { CrmLeadType } from "@/lib/leads-filter";
 import { pickPropertyLocationFromDetail } from "@/lib/lead-detail-mapper";
+import { isPlaceholderLeadName } from "@/lib/lead-display";
 
 const DISCOVERY_STICKY_KEYS = [
   "propertyLocation",
@@ -72,6 +73,11 @@ export function preserveLeadStickyFields(prev: Lead, next: Lead): Lead {
     return next;
   }
   const out = preserveDiscoveryFields(prev, next);
+  const prevName = String(prev.name ?? "").trim();
+  const nextName = String(out.name ?? "").trim();
+  if (!isPlaceholderLeadName(prevName) && isPlaceholderLeadName(nextName)) {
+    out.name = prevName;
+  }
   for (const key of CONNECTION_STICKY_KEYS) {
     const prevVal = String(prev[key as ConnectionStickyKey] ?? "").trim();
     const nextVal = String(out[key as ConnectionStickyKey] ?? "").trim();
@@ -119,7 +125,7 @@ export async function syncPropertyNameToConfigurationScope(
   const write = async (isRetry: boolean): Promise<void> => {
     let data;
     try {
-      data = await getConfigurationScopeRequirements(leadType, leadId);
+      data = await getConfigurationScopeRequirements(leadType, leadId, { fresh: true });
     } catch (loadErr) {
       if (isRetry) throw loadErr;
       data = createDefaultRequirements();

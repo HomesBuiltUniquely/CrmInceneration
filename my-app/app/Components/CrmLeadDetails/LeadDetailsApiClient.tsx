@@ -59,6 +59,13 @@ import {
   canEditLeadPhoneAndEmail,
   shouldMaskLeadPhoneForRole,
 } from "@/lib/lead-contact-access";
+import {
+  isPlaceholderLeadName,
+  recoverLeadBookingTypeFromActivities,
+  recoverLeadCustomerNameFromActivities,
+  recoverLeadPossessionFromActivities,
+  recoverLeadPropertyNotesFromActivities,
+} from "@/lib/lead-display";
 import TopBar from "./TopBar";
 import LeadHeader from "./LeadHeader";
 import DesignQaPanel from "./DesignQaPanel";
@@ -185,7 +192,11 @@ import { fetchPresalesExecutiveNamesForManager } from "@/lib/fetch-presales-exec
 import { resolveLeadDetailUiPhase } from "@/lib/lead-detail-v2-display";
 import { assigneeAliasNorms } from "@/lib/lead-follow-up-insights";
 import { isCrmLeadVerified, type ApiLead } from "@/lib/leads-filter";
-import { tryPersistAutoFollowUpDateForLead } from "@/lib/lead-follow-up-persist";
+import {
+  computeAutoFollowUpDateToPersist,
+  tryPersistAutoFollowUpDateForLead,
+} from "@/lib/lead-follow-up-persist";
+import { getConfigurationScopeRequirements } from "@/lib/configuration-scope-client";
 import { openWhatsAppChat } from "@/lib/whatsapp-chat";
 import {
   resolveLeadIdentityWriteAccess,
@@ -1136,6 +1147,10 @@ export default function LeadDetailsApiClient({
     setError(null);
     try {
       const lt = leadTypeParam as CrmLeadType;
+      // Start the slower side requests with the lead GET so the page is not waiting on them in series.
+      void getConfigurationScopeRequirements(lt, leadId).catch(() => null);
+      const floorPlanPromise = getLeadFloorPlanMeta(lt, leadId);
+      const activitiesPromise = getLeadActivities(lt, leadId).catch(() => null);
       let detailJson = await getLeadDetail(lt, leadId);
       if (seq !== loadSeqRef.current) return;
       if (lt === "whatsapplead") {
@@ -1144,33 +1159,18 @@ export default function LeadDetailsApiClient({
         detailJson = applyStoredPresalesMilestoneToDetail(detailJson, lt, leadId);
       }
       setBaseDetail(detailJson);
-      let mapped = detailJsonToLead(detailJson, lt);
-      mapped = await hydratePropertyNameFromConfigurationScope(mapped, lt, leadId, detailJson);
-      void tryPersistAutoFollowUpDateForLead(
-        { ...detailJson, id: leadId, leadType: lt } as ApiLead,
-        lt,
-      ).then(async (saved) => {
-        if (!saved) return;
-        try {
-          const refreshed = await getLeadDetail(lt, leadId);
-          setBaseDetail(refreshed);
-          let refreshedLead = detailJsonToLead(refreshed, lt);
-          refreshedLead = await hydratePropertyNameFromConfigurationScope(
-            refreshedLead,
-            lt,
-            leadId,
-            refreshed,
-          );
-          setLead((prev) =>
-            preserveLeadStickyFields(prev, {
-              ...refreshedLead,
-              id: leadId,
-              activities: prev.activities,
-            }),
-          );
-        } catch {
-          /* list refresh on next load is enough */
-        }
+      const mapped = detailJsonToLead(detailJson, lt);
+      const followUpSource = { ...detailJson, id: leadId, leadType: lt } as ApiLead;
+      const autoFollowUpDate = computeAutoFollowUpDateToPersist(followUpSource);
+      void tryPersistAutoFollowUpDateForLead(followUpSource, lt).then((saved) => {
+        if (!saved || !autoFollowUpDate || seq !== loadSeqRef.current) return;
+        setBaseDetail((prev) => ({ ...prev, followUpDate: autoFollowUpDate }));
+        setLead((prev) =>
+          preserveLeadStickyFields(prev, {
+            ...prev,
+            followUpDate: autoFollowUpDate,
+          }),
+        );
       });
       if (isPresalesOneTimeNameEditLead(lt, mapped.leadSource)) {
         const serverName = (mapped.name ?? "").trim();
@@ -1194,12 +1194,28 @@ export default function LeadDetailsApiClient({
           activities: prev.activities,
         }),
       );
+      setLoading(false);
+      void hydratePropertyNameFromConfigurationScope(mapped, lt, leadId, detailJson).then(
+        (hydrated) => {
+          if (seq !== loadSeqRef.current) return;
+          const propertyName = hydrated.propertyLocation?.trim() ?? "";
+          if (!propertyName) return;
+          setLead((prev) => {
+            if (prev.propertyLocation?.trim()) return prev;
+            return preserveLeadStickyFields(prev, {
+              ...prev,
+              propertyLocation: propertyName,
+            });
+          });
+        },
+      );
       void resolveAppointmentContextForLead(leadId, {
         designerName: mapped.designerName,
         leadType: lt,
       }).then((apptCtx) => {
           // Meeting type may come from Hub appointments. Never copy designer onto
           // the lead — IDs collide across lead types and would fake an assignment.
+          if (seq !== loadSeqRef.current) return;
           if (!apptCtx.meetingType?.trim()) return;
           setLead((prev) => {
             if (prev.meetingType?.trim()) return prev;
@@ -1210,20 +1226,82 @@ export default function LeadDetailsApiClient({
           });
         },
       );
-      void getLeadFloorPlanMeta(lt, leadId).then((meta) => {
+      void floorPlanPromise
+        .then((meta) => {
+          if (seq !== loadSeqRef.current) return;
+          setLead((prev) => ({
+            ...prev,
+            ...floorPlanFieldsFromState(meta),
+          }));
+        })
+        .catch(() => {
+          /* keep the lead visible if floor-plan metadata fails */
+        });
+      void activitiesPromise.then((actJson) => {
+        if (seq !== loadSeqRef.current) return;
+        if (actJson == null) {
+          void loadCreatedTimeline(detailJson, []);
+          return;
+        }
+        const activities = mapLeadActivitiesJson(actJson, lt, leadId);
+        const recoveredName = recoverLeadCustomerNameFromActivities(actJson);
+        const recoveredNotes = recoverLeadPropertyNotesFromActivities(actJson);
+        const recoveredBookingType = recoverLeadBookingTypeFromActivities(actJson);
+        const recoveredPossession = recoverLeadPossessionFromActivities(actJson);
         setLead((prev) => ({
           ...prev,
-          ...floorPlanFieldsFromState(meta),
+          activities,
+          name: isPlaceholderLeadName(prev.name) && recoveredName ? recoveredName : prev.name,
+          propertyNotes: prev.propertyNotes?.trim()
+            ? prev.propertyNotes
+            : recoveredNotes || prev.propertyNotes,
+          bookingType: prev.bookingType?.trim()
+            ? prev.bookingType
+            : recoveredBookingType || prev.bookingType,
+          possessionDate: prev.possessionDate?.trim()
+            ? prev.possessionDate
+            : recoveredPossession || prev.possessionDate,
         }));
+        const currentNotes = pickPropertyNotesFromDetail(detailJson, lt);
+        const shouldHealName = Boolean(recoveredName) && isPlaceholderLeadName(mapped.name);
+        const shouldHealNotes = Boolean(recoveredNotes) && !currentNotes;
+        const shouldHealBookingType = Boolean(recoveredBookingType) && !mapped.bookingType?.trim();
+        const shouldHealPossession = Boolean(recoveredPossession) && !mapped.possessionDate?.trim();
+        if (shouldHealName || shouldHealNotes || shouldHealBookingType || shouldHealPossession) {
+          const healedLead = {
+            ...mapped,
+            name: shouldHealName ? recoveredName : mapped.name,
+            propertyNotes: shouldHealNotes ? recoveredNotes : mapped.propertyNotes,
+            bookingType: shouldHealBookingType ? recoveredBookingType : mapped.bookingType,
+            possessionDate: shouldHealPossession ? recoveredPossession : mapped.possessionDate,
+          };
+          void putLeadDetail(lt, leadId, mergeLeadIntoDetail(detailJson, healedLead))
+            .then((updated) => {
+              if (seq !== loadSeqRef.current) return;
+              setBaseDetail(updated);
+              const healedMapped = detailJsonToLead(updated, lt);
+              setLead((prev) =>
+                preserveLeadStickyFields(prev, {
+                  ...healedMapped,
+                  id: leadId,
+                  activities: prev.activities,
+                  name:
+                    isPlaceholderLeadName(healedMapped.name) && recoveredName
+                      ? recoveredName
+                      : healedMapped.name,
+                  propertyNotes: healedMapped.propertyNotes || recoveredNotes || prev.propertyNotes,
+                  bookingType: healedMapped.bookingType || recoveredBookingType || prev.bookingType,
+                  possessionDate:
+                    healedMapped.possessionDate || recoveredPossession || prev.possessionDate,
+                }),
+              );
+            })
+            .catch(() => {
+              /* keep recovered values on screen even if Hub heal fails */
+            });
+        }
+        return loadCreatedTimeline(detailJson, actJson);
       });
-      setLoading(false);
-      void getLeadActivities(lt, leadId)
-        .then((actJson) => {
-          const activities = mapLeadActivitiesJson(actJson, lt, leadId);
-          setLead((prev) => ({ ...prev, activities }));
-          return loadCreatedTimeline(detailJson, actJson);
-        })
-        .catch(() => loadCreatedTimeline(detailJson, []));
     } catch (e) {
       if (seq !== loadSeqRef.current) return;
       setError(e instanceof Error ? e.message : "Could not load lead");
@@ -2758,6 +2836,9 @@ export default function LeadDetailsApiClient({
       if (!validLeadType) return;
       const link = toCustomerQuoteLink(nextQuoteLink);
       if (!link) throw new Error("Quote link is empty.");
+      if (!baseDetail || Object.keys(baseDetail).length === 0) {
+        throw new Error("Lead details are still loading.");
+      }
       const lt = leadTypeParam as CrmLeadType;
       setQuoteLinkPersisting(true);
       setQuoteLinkPersistError("");
@@ -2901,8 +2982,13 @@ export default function LeadDetailsApiClient({
    * - CRM pulls once on open, and once when the tab becomes visible again
    *   (switch back from Design → quote appears without reload / heavy polling)
    */
+  const handleGetQuoteRef = useRef(handleGetQuote);
+  handleGetQuoteRef.current = handleGetQuote;
+
+  const leadDetailReady = Object.keys(baseDetail).length > 0;
+
   useEffect(() => {
-    if (!validLeadType) return;
+    if (!validLeadType || loading || !leadDetailReady) return;
     if (lead.quoteLink?.trim()) return;
 
     let cancelled = false;
@@ -2910,12 +2996,12 @@ export default function LeadDetailsApiClient({
     const pull = () => {
       if (cancelled || inFlight || lead.quoteLink?.trim()) return;
       inFlight = true;
-      void handleGetQuote({ silent: true, openInternal: false }).finally(() => {
+      void handleGetQuoteRef.current({ silent: true, openInternal: false }).finally(() => {
         inFlight = false;
       });
     };
 
-    const first = window.setTimeout(pull, 400);
+    pull();
     const onVisible = () => {
       if (document.visibilityState === "visible") pull();
     };
@@ -2924,11 +3010,10 @@ export default function LeadDetailsApiClient({
 
     return () => {
       cancelled = true;
-      window.clearTimeout(first);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };
-  }, [handleGetQuote, lead.quoteLink, leadId, leadTypeParam, validLeadType]);
+  }, [leadDetailReady, loading, lead.quoteLink, lead.leadId, lead.externalReferenceId, leadId, leadTypeParam, validLeadType]);
 
   /** If an old internal/discount URL was saved as quoteLink, rewrite it to the customer link. */
   useEffect(() => {

@@ -38,15 +38,10 @@ export async function fetchCrmInboxNotifications(): Promise<NotificationItem[]> 
     return [];
   }
   const json = await res.json().catch(() => ({}));
-<<<<<<< HEAD
   const items = parseInboxListPayload(json).map((row: CrmInboxRow) =>
     mapInboxRowToNotificationItem(row),
   );
   return withoutLeadChatMentionBellNotifications(items);
-=======
-  const rows = parseInboxListPayload(json);
-  return rows.map((row: CrmInboxRow) => mapInboxRowToNotificationItem(row));
->>>>>>> 758bd1c45fd3887024a7a21bcd73bef1b3a82ccf
 }
 
 export async function markCrmInboxRead(id: string): Promise<void> {

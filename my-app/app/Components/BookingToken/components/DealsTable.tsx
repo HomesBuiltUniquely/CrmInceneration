@@ -1,14 +1,8 @@
 "use client";
 
-<<<<<<< HEAD
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { useSearchParams } from "next/navigation";
-import type { BookingTokenTab, DealRow, FinanceReviewStatus } from "../types";
-=======
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import type { BookingStatus, BookingTokenTab, DealRow, FinanceReviewStatus, TokenStatus } from "../types";
->>>>>>> 758bd1c45fd3887024a7a21bcd73bef1b3a82ccf
+import type { BookingTokenTab, DealRow, FinanceReviewStatus } from "../types";
 import {
   financeReviewBadgeClass,
   financeReviewLabel,

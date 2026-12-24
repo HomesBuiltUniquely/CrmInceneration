@@ -1,4 +1,5 @@
 import type { ApiLead } from "@/lib/leads-filter";
+import { getLeadCustomerName } from "@/lib/lead-display";
 import { parseLeadSortTimestamp } from "@/lib/leads-filter";
 import {
   assigneeAliasNorms,
@@ -86,11 +87,7 @@ export function stableFollowUpLeadKey(lead: ApiLead): string {
 }
 
 function readLeadCustomerName(lead: ApiLead): string {
-  const r = lead as Record<string, unknown>;
-  const named = String(
-    lead.customerName ?? r.customerName ?? r.clientName ?? r.leadName ?? r.name ?? "",
-  ).trim();
-  return named || "Customer";
+  return getLeadCustomerName(lead as Record<string, unknown>) || "Customer";
 }
 
 function readStageLabel(lead: ApiLead): string {

@@ -9,6 +9,7 @@ import {
 import { getCrmAuthHeaders, readStoredCrmToken } from "@/lib/crm-client-auth";
 import type { CrmLeadType } from "@/lib/leads-filter";
 import { fetchMyAppointments } from "@/lib/appointment-client";
+import { getLeadCustomerName, isPlaceholderLeadName } from "@/lib/lead-display";
 
 export type DesignerQueueLeadRow = {
   id: string;
@@ -167,10 +168,11 @@ function normalizeQueueLead(
       ? (r.stage as Record<string, unknown>)
       : undefined;
   const leadIdRaw = r.leadId ?? r.lead_id ?? r.businessLeadId;
+  const title = pickStr(r, "title");
   const name =
-    pickStr(r, "name", "customerName", "fullName") ||
-    pickStr(r as Record<string, unknown>, "title") ||
-    "—";
+    getLeadCustomerName(r) ||
+    (!isPlaceholderLeadName(title) ? title : "") ||
+    (leadIdRaw != null ? `Lead ${String(leadIdRaw)}` : `Lead ${id}`);
   return {
     id,
     leadId: leadIdRaw != null ? String(leadIdRaw) : undefined,

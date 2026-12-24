@@ -336,9 +336,18 @@ function resolveDesignerNameForSave(
   return pickDesignerDisplay(base);
 }
 
+/** BHK actually stored on the lead row. Budget-package labels are display-only. */
+export function pickPersistedConfigurationFromDetail(
+  detail: Record<string, unknown>,
+  leadType: CrmLeadType,
+): string {
+  return pickConfigurationFromDetail(detail, leadType, { includeBudgetPackage: false });
+}
+
 export function pickConfigurationFromDetail(
   detail: Record<string, unknown>,
   leadType: CrmLeadType,
+  options?: { includeBudgetPackage?: boolean },
 ): string {
   const isBudgetLikeConfiguration = (value: string): boolean => {
     const v = value.trim().toLowerCase();
@@ -409,6 +418,19 @@ export function pickConfigurationFromDetail(
   const flatAlias = firstValidConfiguration(flatConfiguration);
   if (flatAlias) return flatAlias;
 
+  /**
+   * Website / ads intake stores the package ("4 BHK Essential Interiors - 8.0 Lakhs…")
+   * in budget and leaves interior_setup blank. The BHK in that label is the configuration.
+   */
+  if (options?.includeBudgetPackage !== false) {
+    const bhkFromPackage = bhkFromBudgetPackage(
+      pickStr(detail, "budget", "budgetRange", "estimatedBudget", "leadBudget"),
+      fromColumn,
+      flatConfiguration,
+    );
+    if (bhkFromPackage) return bhkFromPackage;
+  }
+
   /** Legacy JSON in property_details (one-time migration read). */
   const pdStr = detail.propertyDetails;
   if (typeof pdStr === "string" && pdStr.trim().startsWith("{")) {
@@ -432,6 +454,16 @@ export function pickConfigurationFromDetail(
     }
   }
 
+  return "";
+}
+
+/** "4 BHK Essential Interiors - …" → "4 BHK". Empty when the text has no BHK. */
+function bhkFromBudgetPackage(...values: string[]): string {
+  for (const value of values) {
+    const match = value.trim().match(/\b(\d+)\s*bhk\b/i);
+    if (!match) continue;
+    return canonicalBhkConfiguration(`${match[1]} BHK`);
+  }
   return "";
 }
 
@@ -510,28 +542,53 @@ export function pickPropertyLocationFromDetail(detail: Record<string, unknown>):
   return "";
 }
 
-/** Property notes: plain `property_details` text (legacy JSON migration read). */
+function cleanPropertyNotes(raw: unknown): string {
+  const notes = readPropertyNotesFromRawPropertyDetails(raw);
+  return notes && !isUiPlaceholderToken(notes) ? notes : "";
+}
+
+function dynamicFieldsRecord(detail: Record<string, unknown>): Record<string, unknown> | null {
+  const df = detail.dynamicFields;
+  if (df && typeof df === "object" && !Array.isArray(df)) return df as Record<string, unknown>;
+  if (typeof df === "string" && df.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(df) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Property notes live in the lead `property_details` column. Read that column first
+ * (text, JSON object, or JSON string), then the older alias keys.
+ */
 export function pickPropertyNotesFromDetail(
   detail: Record<string, unknown>,
   _leadType: CrmLeadType,
 ): string {
-  const direct = pickStr(detail, "propertyNotes", "property_detail", "notes");
-  if (direct) return direct;
+  const fromColumn = cleanPropertyNotes(
+    detail.propertyDetails ?? detail.PropertyDetails ?? detail.property_details,
+  );
+  if (fromColumn) return fromColumn;
 
-  const pd = detail.propertyDetails ?? detail.PropertyDetails;
-  if (typeof pd === "string" && pd.trim()) {
-    return readPropertyNotesFromRawPropertyDetails(pd);
+  const dynamic = dynamicFieldsRecord(detail);
+  if (dynamic) {
+    const fromDynamic = cleanPropertyNotes(
+      dynamic.propertyDetails ??
+        dynamic.PropertyDetails ??
+        dynamic.property_details ??
+        dynamic.propertyNotes ??
+        dynamic.property_notes,
+    );
+    if (fromDynamic) return fromDynamic;
   }
 
-  const df = detail.dynamicFields;
-  if (df && typeof df === "object" && !Array.isArray(df)) {
-    const dfo = df as Record<string, unknown>;
-    const dfPd = dfo.propertyDetails ?? dfo.PropertyDetails;
-    if (typeof dfPd === "string" && dfPd.trim()) {
-      return readPropertyNotesFromRawPropertyDetails(dfPd);
-    }
-  }
-  return "";
+  return cleanPropertyNotes(pickStr(detail, "propertyNotes", "property_detail", "notes"));
 }
 
 export function extractStage(detail: Record<string, unknown>) {
@@ -593,7 +650,7 @@ export function detailJsonToLead(detail: Record<string, unknown>, leadType: CrmL
     pickStr(detail, "status", "leadStatus") ||
     "—";
 
-  const name = getLeadCustomerName(detail) || "—";
+  const name = getLeadCustomerName(detail);
   const customerId =
     pickStr(detail, "customerId", "crmId", "leadRef") ||
     (detail.id !== undefined && detail.id !== null ? `CRM-${detail.id}` : "—");
@@ -685,7 +742,10 @@ export function detailJsonToLead(detail: Record<string, unknown>, leadType: CrmL
     })(),
     additionalLeadSources: pickAdditionalLeadSourcesRaw(detail),
     additionalLeadSourcesList: parseAdditionalLeadSources(detail.additionalLeadSources),
-    bookingType: pickStr(detail, "bookingType", "booking_type", "BookingType") || "",
+    bookingType: (() => {
+      const raw = pickStr(detail, "bookingType", "booking_type", "BookingType");
+      return raw && !isUiPlaceholderToken(raw) ? raw : "";
+    })(),
     meetingType: pickStr(detail, "meetingType", "meeting_type", "meeting") || "",
     propertyNotes: pickPropertyNotesFromDetail(detail, leadType),
     requirements,
@@ -941,8 +1001,16 @@ export function applyCustomerNameToDetail(
 export function mergeLeadIntoDetail(base: Record<string, unknown>, lead: Lead): Record<string, unknown> {
   const mergedLt = asCrmLeadType(lead.leadType, "formlead");
   const next = { ...base };
-  const resolvedConfiguration = lead.configuration.trim() || pickConfigurationFromDetail(base, mergedLt);
-  const resolvedPropertyNotes = lead.propertyNotes.trim() || pickPropertyNotesFromDetail(base, mergedLt);
+  const editedConfiguration = lead.configuration.trim();
+  const resolvedConfiguration =
+    editedConfiguration && !isUiPlaceholderToken(editedConfiguration)
+      ? editedConfiguration
+      : pickConfigurationFromDetail(base, mergedLt);
+  const editedNotes = lead.propertyNotes.trim();
+  const resolvedPropertyNotes =
+    editedNotes && !isUiPlaceholderToken(editedNotes)
+      ? editedNotes
+      : pickPropertyNotesFromDetail(base, mergedLt);
   const resolvedPropertyLocation =
     lead.propertyLocation.trim() || pickPropertyLocationFromDetail(base);
   const resolvedMeetingType = lead.meetingType.trim() || pickMeetingTypeFromDetail(base);
@@ -960,6 +1028,11 @@ export function mergeLeadIntoDetail(base: Record<string, unknown>, lead: Lead): 
     next.name = saveName;
     next.customerName = saveName;
     next.fullName = saveName;
+  } else {
+    // Never PUT "—" / blank over a stored customer name.
+    if (isPlaceholderLeadName(String(next.name ?? ""))) delete next.name;
+    if (isPlaceholderLeadName(String(next.customerName ?? ""))) delete next.customerName;
+    if (isPlaceholderLeadName(String(next.fullName ?? ""))) delete next.fullName;
   }
   next.email = lead.email;
   next.emailAddress = lead.email;
@@ -1011,8 +1084,21 @@ export function mergeLeadIntoDetail(base: Record<string, unknown>, lead: Lead): 
   next.leadSource = lead.leadSource;
   next.LeadSource = lead.leadSource;
   if (configurationDbColumnForLeadType(mergedLt) !== "booking_type") {
-    next.bookingType = lead.bookingType;
-    next.booking_type = lead.bookingType;
+    const editedType = lead.bookingType.trim();
+    const baseType = pickStr(base, "bookingType", "booking_type", "BookingType");
+    const saveType =
+      editedType && !isUiPlaceholderToken(editedType)
+        ? editedType
+        : baseType && !isUiPlaceholderToken(baseType)
+          ? baseType
+          : "";
+    if (saveType) {
+      next.bookingType = saveType;
+      next.booking_type = saveType;
+    } else {
+      delete next.bookingType;
+      delete next.booking_type;
+    }
   }
   if (lead.additionalLeadSources !== undefined) {
     next.additionalLeadSources = lead.additionalLeadSources;
@@ -1123,8 +1209,16 @@ export function mergeLeadIntoDetail(base: Record<string, unknown>, lead: Lead): 
 export function mergeSecondBoxIntoDetail(base: Record<string, unknown>, lead: Lead): Record<string, unknown> {
   const boxLt = asCrmLeadType(lead.leadType, "formlead");
   const next = { ...base };
-  const resolvedConfiguration = lead.configuration.trim() || pickConfigurationFromDetail(base, boxLt);
-  const resolvedPropertyNotes = lead.propertyNotes.trim() || pickPropertyNotesFromDetail(base, boxLt);
+  const editedConfiguration = lead.configuration.trim();
+  const resolvedConfiguration =
+    editedConfiguration && !isUiPlaceholderToken(editedConfiguration)
+      ? editedConfiguration
+      : pickConfigurationFromDetail(base, boxLt);
+  const editedNotes = lead.propertyNotes.trim();
+  const resolvedPropertyNotes =
+    editedNotes && !isUiPlaceholderToken(editedNotes)
+      ? editedNotes
+      : pickPropertyNotesFromDetail(base, boxLt);
   const resolvedPropertyLocation =
     lead.propertyLocation.trim() || pickPropertyLocationFromDetail(base);
   const resolvedMeetingType = lead.meetingType.trim() || pickMeetingTypeFromDetail(base);

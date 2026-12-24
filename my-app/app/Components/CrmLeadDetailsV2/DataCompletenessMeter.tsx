@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLeadDetailV2 } from "./LeadDetailV2Context";
-import { getConfigurationScopeRequirements } from "@/lib/configuration-scope-client";
+import {
+  getConfigurationScopeRequirements,
+  type ConfigurationScopeRequirements,
+} from "@/lib/configuration-scope-client";
 import { CONFIGURATION_SCOPE_UPDATED_EVENT } from "@/lib/configuration-scope-events";
 import {
   hasLeadFloorPlan,
@@ -19,7 +22,7 @@ function scrollToTarget(targetId: string) {
 
 export default function DataCompletenessMeter() {
   const { lead, leadType, leadId } = useLeadDetailV2();
-  const [scopeOfWorkComplete, setScopeOfWorkComplete] = useState(false);
+  const [requirements, setRequirements] = useState<ConfigurationScopeRequirements | null>(null);
   const [scopeReady, setScopeReady] = useState(false);
   const requestRef = useRef(0);
   const hasLoadedOnceRef = useRef(false);
@@ -27,9 +30,9 @@ export default function DataCompletenessMeter() {
   const validLeadType = isCrmLeadType(leadType) ? (leadType as CrmLeadType) : null;
 
   const loadScopeStatus = useCallback(
-    async (background = false) => {
+    async (background = false, fresh = false) => {
       if (!validLeadType) {
-        setScopeOfWorkComplete(false);
+        setRequirements(null);
         setScopeReady(true);
         return;
       }
@@ -40,18 +43,11 @@ export default function DataCompletenessMeter() {
       }
 
       try {
-        const requirements = await getConfigurationScopeRequirements(validLeadType, leadId);
+        const next = await getConfigurationScopeRequirements(validLeadType, leadId, { fresh });
         if (requestId !== requestRef.current) return;
-        setScopeOfWorkComplete(
-          isConfigurationScopeReadyForMeeting({
-            requirements,
-            configuration: lead.configuration,
-            bookingType: lead.bookingType || requirements.bookingType,
-            hasFloorPlan: hasLeadFloorPlan(lead),
-          }),
-        );
+        setRequirements(next);
       } catch {
-        if (requestId === requestRef.current) setScopeOfWorkComplete(false);
+        if (requestId === requestRef.current) setRequirements(null);
       } finally {
         if (requestId === requestRef.current) {
           hasLoadedOnceRef.current = true;
@@ -59,7 +55,7 @@ export default function DataCompletenessMeter() {
         }
       }
     },
-    [lead.bookingType, lead.configuration, lead.floorPlan, lead.floorPlanPublicLink, lead.floorPlanViewPath, leadId, validLeadType],
+    [leadId, validLeadType],
   );
 
   useEffect(() => {
@@ -67,10 +63,10 @@ export default function DataCompletenessMeter() {
     void loadScopeStatus();
 
     const onFocus = () => {
-      void loadScopeStatus(true);
+      void loadScopeStatus(true, true);
     };
     const onScopeUpdated = () => {
-      void loadScopeStatus(true);
+      void loadScopeStatus(true, true);
     };
 
     window.addEventListener("focus", onFocus);
@@ -82,6 +78,16 @@ export default function DataCompletenessMeter() {
       window.removeEventListener(CONFIGURATION_SCOPE_UPDATED_EVENT, onScopeUpdated);
     };
   }, [loadScopeStatus]);
+
+  const scopeOfWorkComplete = useMemo(() => {
+    if (!requirements) return false;
+    return isConfigurationScopeReadyForMeeting({
+      requirements,
+      configuration: lead.configuration,
+      bookingType: lead.bookingType || requirements.bookingType,
+      hasFloorPlan: hasLeadFloorPlan(lead),
+    });
+  }, [lead, requirements]);
 
   const { percent, items, missingLabels } = useMemo(
     () =>
