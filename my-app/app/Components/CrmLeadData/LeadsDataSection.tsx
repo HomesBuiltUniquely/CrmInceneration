@@ -118,6 +118,7 @@ import {
   paginateLeadsForTableInventory,
   shouldExcludeLostPathFromTablePagination,
   shouldShowLostPathLeadsInTable,
+  sortLeadsActiveFirstLostLast,
 } from "@/lib/lead-lost-segment";
 import { isExecutiveAssigneeRole, includeInactiveExecutivesInHierarchyFilters, isUserActive } from "@/lib/user-active";
 import {
@@ -1228,7 +1229,11 @@ async function fetchMergedPage(
   }
 
   const qs = new URLSearchParams();
+  // Sales Total Leads includes lost-path rows. Dropping them before the pager
+  // made size=100 collapse to 1 page while the badge still showed the full pool
+  // (e.g. Total 528, table inventory ~100). Keep the same inventory as the badge.
   const excludeLostFromTable =
+    leadsWorkspace !== "sales" &&
     !includeLostPath &&
     shouldExcludeLostPathFromTablePagination({
       search,
@@ -3038,17 +3043,26 @@ export default function LeadsDataSection({
           userIdsForRequest !== undefined ? userIdsForRequest : undefined,
           0,
           forceFilterMerge,
-          false,
+          leadsWorkspace === "sales",
           smBucketScope,
         );
         const allLeads = Array.isArray(firstPage.content) ? [...firstPage.content] : [];
-        const totalPages = Math.max(1, Number(firstPage.totalPages ?? 1));
-        if (totalPages <= 1) {
+        const reportedTotal = Math.max(
+          Number(firstPage.totalRowCount ?? 0),
+          Number(firstPage.uniquePrimaryTotal ?? 0),
+          Number(firstPage.totalElements ?? 0),
+        );
+        const totalPages = Math.max(
+          1,
+          Number(firstPage.totalPages ?? 1),
+          reportedTotal > 0 ? Math.ceil(reportedTotal / Math.max(1, pageSize)) : 1,
+        );
+        if (totalPages <= 1 && allLeads.length >= reportedTotal) {
           return skipAssigneeScopeFilter ? allLeads : applyAssigneeScopeFilter(allLeads);
         }
 
         const remainingPages = await Promise.all(
-          Array.from({ length: totalPages - 1 }, (_, idx) =>
+          Array.from({ length: Math.max(0, totalPages - 1) }, (_, idx) =>
             fetchMergedPage(
               idx + 1,
               pageSize,
@@ -3072,7 +3086,7 @@ export default function LeadsDataSection({
               userIdsForRequest !== undefined ? userIdsForRequest : undefined,
               0,
               forceFilterMerge,
-              false,
+              leadsWorkspace === "sales",
               smBucketScope,
             ),
           ),
@@ -3144,9 +3158,7 @@ export default function LeadsDataSection({
             ),
           );
         }
-        const visibleMerged = roleScopedLeads.sort(
-          (a, b) => parseLeadSortTimestamp(b) - parseLeadSortTimestamp(a),
-        );
+        const visibleMerged = sortLeadsActiveFirstLostLast(roleScopedLeads);
         const scopedIdRows =
           leadsWorkspace === "sales"
             ? dedupeAdminPoolLeads(visibleMerged as ApiLead[])
@@ -3439,17 +3451,26 @@ export default function LeadsDataSection({
           userIdsForRequest,
           0,
           forceFilterMerge,
-          includeLostPath,
+          includeLostPath || leadsWorkspace === "sales",
           smBucketScope,
         );
         const allLeads = Array.isArray(firstPage.content) ? [...firstPage.content] : [];
-        const totalPages = Math.max(1, Number(firstPage.totalPages ?? 1));
-        if (totalPages <= 1) {
+        const reportedTotal = Math.max(
+          Number(firstPage.totalRowCount ?? 0),
+          Number(firstPage.uniquePrimaryTotal ?? 0),
+          Number(firstPage.totalElements ?? 0),
+        );
+        const totalPages = Math.max(
+          1,
+          Number(firstPage.totalPages ?? 1),
+          reportedTotal > 0 ? Math.ceil(reportedTotal / Math.max(1, pageSize)) : 1,
+        );
+        if (totalPages <= 1 && allLeads.length >= reportedTotal) {
           return skipAssigneeScopeFilter ? allLeads : applyAssigneeScopeFilter(allLeads);
         }
 
         const remainingPages = await Promise.all(
-          Array.from({ length: totalPages - 1 }, (_, idx) =>
+          Array.from({ length: Math.max(0, totalPages - 1) }, (_, idx) =>
             fetchMergedPage(
               idx + 1,
               pageSize,
@@ -3473,7 +3494,7 @@ export default function LeadsDataSection({
               userIdsForRequest,
               0,
               forceFilterMerge,
-              includeLostPath,
+              includeLostPath || leadsWorkspace === "sales",
               smBucketScope,
             ),
           ),
@@ -5175,11 +5196,13 @@ export default function LeadsDataSection({
    * Never strip lost from an already-sliced Hub page — that yields 20→11 / 100→18.
    * Insight pool is a full inventory (local slice happens in visibleRows).
    */
-  const tableContent = showLostPathLeadsInTable
-    ? content
-    : insightTablePoolActive
-      ? content.filter((lead) => !isLostPathLead(lead))
-      : content;
+  const tableContent = sortLeadsActiveFirstLostLast(
+    showLostPathLeadsInTable
+      ? content
+      : insightTablePoolActive
+        ? content.filter((lead) => !isLostPathLead(lead))
+        : content,
+  );
   const leadTypeFallbackForPersist = asCrmLeadType(
     leadType,
     (leadType.trim().toLowerCase() === "all" || leadType.trim().toLowerCase() === "verified"
@@ -5264,7 +5287,9 @@ export default function LeadsDataSection({
       ? rows.slice(page * size, page * size + size)
       : insightTableMode !== null
         ? rows.slice(page * size, page * size + size)
-        : rows;
+        : rows.length > size
+          ? rows.slice(page * size, page * size + size)
+          : rows;
   const ivrCallFilterActive = isIvrCallFilterKey(leadType);
   /** Stage filter on: prefer filtered pool total (not stale full-pool badge). */
   const clientSideMilestoneFilterActive =
@@ -5302,24 +5327,7 @@ export default function LeadsDataSection({
    * Previously used lost-excluded `data.totalPages` when Total > table inventory
    * (SM: Total 1492 / size 100 → only 5 pages). Table now pages the same full inventory.
    */
-  const tablePagerPages =
-    data?.totalPages && Number(data.totalPages) > 0 ? Number(data.totalPages) : null;
-  const totalPages =
-    insightTableMode !== null ||
-    adminMilestoneTableActive ||
-    clientSideMilestoneFilterActive ||
-    visibleFilteredTotal !== null
-      ? Math.max(1, Math.ceil(total / Math.max(1, size)))
-      : ivrCallFilterActive
-        ? Math.max(
-            1,
-            Number(data?.totalPages) > 0
-              ? Number(data?.totalPages)
-              : Math.ceil(total / Math.max(1, size)),
-          )
-        : tablePagerPages !== null
-          ? tablePagerPages
-          : Math.max(1, Math.ceil(total / Math.max(1, size)));
+  const totalPages = Math.max(1, Math.ceil(Math.max(0, total) / Math.max(1, size)));
   const start = total === 0 ? 0 : page * size + 1;
   const end = Math.min(total, page * size + visibleRows.length);
   const rowsById = new Map(rows.map((row) => [row.id, row]));
@@ -6240,7 +6248,10 @@ export default function LeadsDataSection({
           totalPages={totalPages}
           pageSize={size}
           onPageChange={(next) => setPage(Math.max(0, Math.min(totalPages - 1, next)))}
-          onPageSizeChange={(nextSize) => setSize(nextSize)}
+          onPageSizeChange={(nextSize) => {
+            setPage(0);
+            setSize(nextSize);
+          }}
           selectedRowIds={selectedRowIds}
           onSelectedRowIdsChange={setSelectedRowIds}
           selectAllRowIds={insightSelectAllRowIds}

@@ -142,6 +142,12 @@ export function applyScheduleDatesToHubPayload(
       for (const k of HUB_FOLLOW_UP_READ_ALIASES) {
         body[k] = followUp;
       }
+    } else if (!followUp) {
+      // Blank must mean omit/keep. Sending "" cleared Add/Form/IVR/Quikr follow-ups on incidental PUTs.
+      delete body[HUB_FOLLOW_UP_DATE_FIELD];
+      for (const k of HUB_FOLLOW_UP_READ_ALIASES) {
+        delete body[k];
+      }
     }
 
     const df = body.dynamicFields;

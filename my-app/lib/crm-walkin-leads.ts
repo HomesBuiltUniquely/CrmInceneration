@@ -210,7 +210,8 @@ async function fetchWalkInFromFilterAlias(
     all.push(...chunk);
     const totalPages = Math.max(1, Number(pageData.totalPages ?? 1));
     if (pageNum + 1 >= totalPages) break;
-    if (chunk.length < ctx.perType) break;
+    const upstreamSize = Number(pageData.size ?? 0);
+    if (upstreamSize > 0 && chunk.length < upstreamSize && chunk.length < ctx.perType) break;
   }
   return tagWalkInLeads(all);
 }
@@ -244,7 +245,6 @@ async function fetchWalkInFromDirectList(
     if (content.length === 0) break;
     all.push(...content);
     if (pageNum + 1 >= totalPages) break;
-    if (content.length < ctx.perType) break;
   }
   if (gotOk) {
     return { leads: tagWalkInLeads(all), apiUnavailable: false };

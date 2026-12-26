@@ -225,7 +225,8 @@ export function resolveEffectiveFollowUpDateRaw(
     return updatedMs >= createdMs ? updated : created;
   })();
 
-  const enquiryBase = latestEnquiry || created;
+  // updatedAt moves on every edit (including clearing the follow-up), so only re-inquiries may use it.
+  const enquiryBase = options?.isReinquiry ? latestEnquiry || created : created || latestEnquiry;
 
   if (options?.isReinquiry && latestEnquiry) {
     const latestMs = parseFollowUpTimestampMs(latestEnquiry);

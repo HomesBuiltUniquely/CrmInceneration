@@ -16,6 +16,7 @@ import { resolveEffectiveFollowUpDateRaw } from "@/lib/follow-up-date";
 import { normalizeFloorPlanS3Key, pickFloorPlanPublicLink } from "@/lib/floor-plan";
 import {
   clearFollowUpDateAliases,
+  FOLLOW_UP_DATE_CLEAR_SENTINEL,
 } from "@/lib/lead-schedule-payload";
 import {
   applyConfigurationToDetailPayload,
@@ -796,7 +797,7 @@ export function detailJsonToLead(detail: Record<string, unknown>, leadType: CrmL
       presalesMilestoneStage: st.presalesMilestoneStage,
       presalesMilestoneCategory: st.presalesMilestoneCategory,
       presalesMilestoneSubStage: st.presalesMilestoneSubStage,
-      stage: st.legacyStage ?? "Initial Stage",
+      stage: st.legacyStage || st.milestoneStage || "Initial Stage",
       substage: { substage: st.legacySubstage ?? null },
       renovationAssigned: st.renovationAssigned,
       hubRenovationAssigned: st.hubRenovationAssigned,
@@ -998,6 +999,31 @@ export function applyCustomerNameToDetail(
 }
 
 /** Merge UI Lead + existing GET body for PUT (preserves unknown backend fields). */
+function storedFollowUpDate(base: Record<string, unknown>): string {
+  const direct = [base.followUpDate, base.nextFollowUp, base.FollowUpDate]
+    .map((value) => (typeof value === "string" ? value.trim() : ""))
+    .find(Boolean);
+  if (direct) return direct;
+  const df = base.dynamicFields;
+  if (df && typeof df === "object" && !Array.isArray(df)) {
+    const nested = df as Record<string, unknown>;
+    const fromDynamic = [nested.followUpDate, nested.nextFollowUp]
+      .map((value) => (typeof value === "string" ? value.trim() : ""))
+      .find(Boolean);
+    if (fromDynamic) return fromDynamic;
+  }
+  return "";
+}
+
+/** Empty incidental saves must not wipe a stored follow-up. Explicit clear uses the sentinel. */
+function resolveFollowUpDateForPut(base: Record<string, unknown>, leadFollowUp: string | undefined): string | undefined {
+  const incoming = (leadFollowUp ?? "").trim();
+  if (incoming === FOLLOW_UP_DATE_CLEAR_SENTINEL) return FOLLOW_UP_DATE_CLEAR_SENTINEL;
+  if (incoming) return incoming;
+  const stored = storedFollowUpDate(base);
+  return stored || undefined;
+}
+
 export function mergeLeadIntoDetail(base: Record<string, unknown>, lead: Lead): Record<string, unknown> {
   const mergedLt = asCrmLeadType(lead.leadType, "formlead");
   const next = { ...base };
@@ -1115,7 +1141,7 @@ export function mergeLeadIntoDetail(base: Record<string, unknown>, lead: Lead): 
     applyPropertyNotesToDetailPayload(next, resolvedPropertyNotes);
     applyConfigurationToDetailPayload(mergedLt, next, resolvedConfiguration);
   }
-  next.followUpDate = lead.followUpDate;
+  next.followUpDate = resolveFollowUpDateForPut(base, lead.followUpDate);
   next.meetingDate = lead.meetingDate;
   next.meetingVenue = lead.meetingVenue;
   next.meetingType = resolvedMeetingType;
@@ -1186,7 +1212,7 @@ export function mergeLeadIntoDetail(base: Record<string, unknown>, lead: Lead): 
     presalesMilestoneCategory:
       sb?.presalesMilestoneCategory ?? prevStage.presalesMilestoneCategory,
     presalesMilestoneSubStage: sb?.presalesMilestoneSubStage ?? prevStage.presalesMilestoneSubStage,
-    stage: sb?.stage ?? prevStage.stage ?? "Initial Stage",
+    stage: sb?.stage?.trim() || (typeof prevStage.stage === "string" ? prevStage.stage : "") || "Initial Stage",
     substage: sb?.substage ?? prevStage.substage ?? { substage: null },
   };
   if (sb?.presalesMilestoneStage) {
@@ -1251,7 +1277,7 @@ export function mergeSecondBoxIntoDetail(base: Record<string, unknown>, lead: Le
     applyPropertyNotesToDetailPayload(next, resolvedPropertyNotes);
     applyConfigurationToDetailPayload(boxLt, next, resolvedConfiguration);
   }
-  next.followUpDate = lead.followUpDate;
+  next.followUpDate = resolveFollowUpDateForPut(base, lead.followUpDate);
   next.meetingDate = lead.meetingDate;
   next.meetingVenue = lead.meetingVenue;
   next.meetingType = resolvedMeetingType;
