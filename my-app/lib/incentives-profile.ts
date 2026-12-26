@@ -73,7 +73,7 @@ const SLAB_DEFS = [
   { tier: "HIGH PERFORMANCE", targetPct: 50, rate: 0.3 },
   { tier: "ELITE TIER", targetPct: 60, rate: 0.45 },
   { tier: "SUPER PERFORMER", targetPct: 80, rate: 0.6 },
-  { tier: "MASTER CLOSER", targetPct: 100, rate: 0.8 },
+  { tier: "MASTER CLOSER", targetPct: 100, rate: 1 },
 ] as const;
 
 export type BuildIncentiveProfileOptions = {
