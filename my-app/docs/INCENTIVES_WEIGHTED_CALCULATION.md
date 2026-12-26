@@ -58,7 +58,7 @@ Admin monthly target (default ₹60L) is halved per period. Custom monthly targe
 | ≥ 50% | 0.30% | ₹9,000 |
 | ≥ 60% | 0.45% | ₹13,500 |
 | ≥ 80% | 0.60% | ₹18,000 |
-| ≥ 100% | 0.80% | ₹24,000 |
+| ≥ 100% | 1.00% | ₹30,000 |
 
 Below **40%** weighted achievement → **₹0** incentive (not eligible).
 

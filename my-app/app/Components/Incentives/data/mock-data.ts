@@ -14,7 +14,7 @@ export const incentiveSlabs = [
   { tier: "HIGH PERFORMANCE", targetPct: 50, revenue: "₹25,00,000", incentivePct: "0.30%", potential: "₹7,500", active: true },
   { tier: "ELITE TIER", targetPct: 60, revenue: "₹30,00,000", incentivePct: "0.45%", potential: "₹13,500", active: false },
   { tier: "SUPER PERFORMER", targetPct: 80, revenue: "₹40,00,000", incentivePct: "0.60%", potential: "₹24,000", active: false },
-  { tier: "MASTER CLOSER", targetPct: 100, revenue: "₹50,00,000", incentivePct: "0.80%", potential: "₹40,000", active: false },
+  { tier: "MASTER CLOSER", targetPct: 100, revenue: "₹50,00,000", incentivePct: "1.00%", potential: "₹50,000", active: false },
 ];
 
 export const payoutMath = {
