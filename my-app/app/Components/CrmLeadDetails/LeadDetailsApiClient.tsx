@@ -1268,14 +1268,15 @@ export default function LeadDetailsApiClient({
         const shouldHealBookingType = Boolean(recoveredBookingType) && !mapped.bookingType?.trim();
         const shouldHealPossession = Boolean(recoveredPossession) && !mapped.possessionDate?.trim();
         if (shouldHealName || shouldHealNotes || shouldHealBookingType || shouldHealPossession) {
-          const healedLead = {
-            ...mapped,
-            name: shouldHealName ? recoveredName : mapped.name,
-            propertyNotes: shouldHealNotes ? recoveredNotes : mapped.propertyNotes,
-            bookingType: shouldHealBookingType ? recoveredBookingType : mapped.bookingType,
-            possessionDate: shouldHealPossession ? recoveredPossession : mapped.possessionDate,
-          };
-          void putLeadDetail(lt, leadId, mergeLeadIntoDetail(detailJson, healedLead))
+          const healBody: Record<string, unknown> = {};
+          if (shouldHealName && recoveredName) healBody.name = recoveredName;
+          if (shouldHealNotes && recoveredNotes) healBody.propertyNotes = recoveredNotes;
+          if (shouldHealBookingType && recoveredBookingType) healBody.bookingType = recoveredBookingType;
+          if (shouldHealPossession && recoveredPossession) {
+            healBody.possessionDate = recoveredPossession;
+            healBody.possession = recoveredPossession;
+          }
+          void putLeadDetail(lt, leadId, healBody)
             .then((updated) => {
               if (seq !== loadSeqRef.current) return;
               setBaseDetail(updated);
@@ -2843,10 +2844,8 @@ export default function LeadDetailsApiClient({
       setQuoteLinkPersisting(true);
       setQuoteLinkPersistError("");
       try {
-        // Full merged body (same as other saves) so Hub never sees a bare partial PUT from this path.
-        const body = mergeLeadIntoDetail(baseDetail, { ...lead, quoteLink: link });
-        body.quoteLink = link;
-        const updated = await putLeadDetail(lt, leadId, body);
+        // Quote-link only: a full merge PUT was rewriting follow-up/stage from stale UI state.
+        const updated = await putLeadDetail(lt, leadId, { quoteLink: link });
         const stickyDetail = withStickyQuoteInDetail(updated, link);
         setBaseDetail(stickyDetail);
         setLead((prev) => ({

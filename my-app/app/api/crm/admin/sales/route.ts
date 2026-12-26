@@ -14,6 +14,7 @@ import {
 } from "@/lib/admin-assignee-match";
 import { pickPrimarySourceRows } from "@/lib/primary-source-leads";
 import { parseLeadSortTimestamp, type ApiLead } from "@/lib/leads-filter";
+import { isLostPathLead } from "@/lib/lead-lost-segment";
 import { walkAdminHubPages } from "@/lib/admin-hub-page-walk";
 
 function rowUpdatedAtMs(row: unknown): number {
@@ -94,7 +95,19 @@ export async function GET(req: NextRequest) {
         ? rows.filter((row) => adminRowMatchesAssigneeQuery(row, assignee))
         : rows;
 
-  filteredRows.sort((a, b) => rowUpdatedAtMs(b) - rowUpdatedAtMs(a));
+  filteredRows.sort((a, b) => {
+    const leadA =
+      a && typeof a === "object" && (a as { lead?: ApiLead }).lead
+        ? ((a as { lead?: ApiLead }).lead as ApiLead)
+        : (a as ApiLead);
+    const leadB =
+      b && typeof b === "object" && (b as { lead?: ApiLead }).lead
+        ? ((b as { lead?: ApiLead }).lead as ApiLead)
+        : (b as ApiLead);
+    const lostDiff = Number(isLostPathLead(leadA)) - Number(isLostPathLead(leadB));
+    if (lostDiff !== 0) return lostDiff;
+    return rowUpdatedAtMs(b) - rowUpdatedAtMs(a);
+  });
   const flatLeads = flattenAdminListContent(filteredRows as AdminLeadListEnvelope[]);
   const uniquePrimaryTotal = pickPrimarySourceRows(flatLeads).length;
   const start = requestedPage * requestedSize;

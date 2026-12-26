@@ -26,7 +26,7 @@ import {
   whatsappHubUnavailableMessage,
 } from "@/lib/crm-whatsapp-leads";
 import { leadAssignedTimestampForPresalesMonthWindow } from "@/lib/presales-heatmap-helpers";
-import { isLostPathLead, paginateLeadsForTableInventory, readExcludeLostPathParam } from "@/lib/lead-lost-segment";
+import { isLostPathLead, paginateLeadsForTableInventory, readExcludeLostPathParam, sortLeadsActiveFirstLostLast } from "@/lib/lead-lost-segment";
 import { computeLeadTypeCountsFromRows, normalizeLeadTypeKey } from "@/lib/primary-source-leads";
 import { isCrmLeadReinquiry } from "@/lib/lead-source-utils";
 import { isPresalesRole } from "@/lib/roleUtils";
@@ -735,6 +735,7 @@ function filterAndSortMergedLeads(
       return true;
     })
     .sort((a, b) => parseUpdatedAt(b) - parseUpdatedAt(a));
+  const ordered = sortLeadsActiveFirstLostLast(sorted);
 
   // aliasSet used to only skip substring filter — without applying itself, so
   // Hub unscoped merges never narrowed to the SM team. Apply exact/loose scope here.
@@ -744,11 +745,13 @@ function filterAndSortMergedLeads(
   // those for Sales Admin (returns org-wide or JWT user pool). Trusting act-as
   // alone inflated discovery; name-only without unassigned Fresh undercount Fresh.
   if (assigneeAliasSet.length > 0 || assigneeUserIds.length > 0) {
-    return filterLeadsByAssigneeScope(sorted, assigneeAliasSet, {
-      userIds: assigneeUserIds,
-    });
+    return sortLeadsActiveFirstLostLast(
+      filterLeadsByAssigneeScope(ordered, assigneeAliasSet, {
+        userIds: assigneeUserIds,
+      }),
+    );
   }
-  return sorted;
+  return ordered;
 }
 
 export async function GET(req: NextRequest) {
@@ -1053,7 +1056,10 @@ export async function GET(req: NextRequest) {
         if (chunk.length === 0) break;
         allLeads.push(...chunk);
         if (pageNum + 1 >= upstreamTotalPages) break;
-        if (chunk.length < perType) break;
+        // Hub may cap the page below the requested size. Keep walking while
+        // totalPages says more rows remain.
+        const upstreamSize = Number(pageData.size ?? 0);
+        if (upstreamSize > 0 && chunk.length < upstreamSize && chunk.length < perType) break;
       }
       return { leads: allLeads, accessDenied };
     } catch {

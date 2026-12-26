@@ -5,10 +5,10 @@ import {
 } from "@/lib/lead-schedule-payload";
 import { putHubScheduleDates } from "@/lib/lead-details-client";
 import {
+  defaultFollowUpFromEnquiryRaw,
   isStaleLegacyOneHourAutoFollowUp,
   isStaleMidnightAutoFollowUp,
   parseFollowUpTimestampMs,
-  resolveEffectiveFollowUpDateRaw,
 } from "@/lib/follow-up-date";
 import {
   readFollowUpDateRaw,
@@ -17,11 +17,9 @@ import {
 import {
   asCrmLeadType,
   crmLeadTopLevelStage,
-  readLeadUpdatedAtRaw,
   type ApiLead,
   type CrmLeadType,
 } from "@/lib/leads-filter";
-import { isCrmLeadReinquiry } from "@/lib/lead-source-utils";
 
 const persistedKeys = new Set<string>();
 
@@ -42,39 +40,20 @@ export function computeAutoFollowUpDateToPersist(lead: ApiLead): string | null {
   const storedNorm = normalizeHubScheduleDateString(storedRaw);
   if (storedNorm === FOLLOW_UP_DATE_CLEAR_SENTINEL) return null;
 
-  const r = lead as Record<string, unknown>;
-  const isReinquiry = isCrmLeadReinquiry({
-    additionalLeadSources: lead.additionalLeadSources,
-    leadType: lead.leadType,
-    leadSource: r.leadSource,
-    LeadSource: r.LeadSource,
-    source: r.source,
-  });
-  const effective = resolveEffectiveFollowUpDateRaw(storedRaw, readLeadCreatedAtRaw(lead), {
-    isReinquiry,
-    updatedRaw: readLeadUpdatedAtRaw(lead),
-  });
-  if (!effective) return null;
+  const createdRaw = readLeadCreatedAtRaw(lead);
 
-  const effectiveNorm = normalizeHubScheduleDateString(effective);
-  if (!effectiveNorm || effectiveNorm === FOLLOW_UP_DATE_CLEAR_SENTINEL) return null;
+  // Only a brand-new lead (created < 2h ago) gets an auto follow-up. Basing this on
+  // updatedAt re-filled dates users had just cleared/changed, under whichever viewer's account loaded the list.
+  if (!storedNorm) {
+    const intakeDefault = normalizeHubScheduleDateString(defaultFollowUpFromEnquiryRaw(createdRaw));
+    const intakeMs = parseFollowUpTimestampMs(intakeDefault);
+    if (intakeMs === null || intakeMs <= Date.now()) return null;
+    return intakeDefault;
+  }
 
-  if (!storedNorm) return effectiveNorm;
-
-  if (effectiveNorm !== storedNorm) {
-    if (isStaleMidnightAutoFollowUp(storedRaw, readLeadCreatedAtRaw(lead))) {
-      return effectiveNorm;
-    }
-    if (isStaleLegacyOneHourAutoFollowUp(storedRaw, readLeadCreatedAtRaw(lead))) {
-      return effectiveNorm;
-    }
-    if (isReinquiry) {
-      const storedMs = parseFollowUpTimestampMs(storedNorm);
-      const effectiveMs = parseFollowUpTimestampMs(effectiveNorm);
-      if (effectiveMs !== null && storedMs !== null && effectiveMs > storedMs) {
-        return effectiveNorm;
-      }
-    }
+  if (isStaleMidnightAutoFollowUp(storedRaw, createdRaw) || isStaleLegacyOneHourAutoFollowUp(storedRaw, createdRaw)) {
+    const effectiveNorm = normalizeHubScheduleDateString(defaultFollowUpFromEnquiryRaw(createdRaw));
+    if (effectiveNorm && effectiveNorm !== storedNorm) return effectiveNorm;
   }
 
   return null;

@@ -164,6 +164,20 @@ export function isLostSegmentLead(lead: ApiLead): boolean {
   return classifyLostSegment(lead) !== null;
 }
 
+/**
+ * Default inbox order: active / Closed Won rows first, lost-path rows last.
+ * Within each group, keep the existing newest-updated order.
+ */
+export function sortLeadsActiveFirstLostLast<T extends ApiLead>(leads: T[]): T[] {
+  return [...leads].sort((a, b) => {
+    const lostDiff = Number(isLostPathLead(a)) - Number(isLostPathLead(b));
+    if (lostDiff !== 0) return lostDiff;
+    const updatedDiff = parseLeadUpdatedAtMs(b) - parseLeadUpdatedAtMs(a);
+    if (updatedDiff !== 0) return updatedDiff;
+    return parseLeadCreatedAtMs(b) - parseLeadCreatedAtMs(a);
+  });
+}
+
 /** Any lead on a LOST milestone category/path (broader than segment bucket). */
 export function isLostPathLead(lead: ApiLead): boolean {
   const sales = readSalesStageFieldsFromLead(lead);
@@ -275,7 +289,8 @@ export function paginateLeadsForTableInventory<T extends ApiLead>(
   size: number,
   excludeLostPath: boolean,
 ): { content: T[]; totalElements: number; totalPages: number; number: number; size: number } {
-  const inventory = excludeLostPath ? leads.filter((lead) => !isLostPathLead(lead)) : leads;
+  const filtered = excludeLostPath ? leads.filter((lead) => !isLostPathLead(lead)) : leads;
+  const inventory = sortLeadsActiveFirstLostLast(filtered);
   const pageSize = Math.max(1, Number(size) || 20);
   const pageNum = Math.max(0, Number(page) || 0);
   const start = pageNum * pageSize;
